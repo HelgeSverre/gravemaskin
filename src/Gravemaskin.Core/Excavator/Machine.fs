@@ -250,6 +250,33 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
 
         bucketRef.Pose.Position + Vector3.Transform(tipLocal, bucketRef.Pose.Orientation)
 
+    /// Rake angle (rad) of the bucket's bottom plate relative to the cutting
+    /// direction, measured in the vertical plane: 0 = plate parallel to the
+    /// travel, π/2 = plate square to it (a dozer blade). This is the `ρ` of
+    /// the trial-wedge model, so it is clamped into the range where that
+    /// model is valid.
+    member this.BucketRake(cutDirection: Vector3) =
+        let face =
+            Vector3.Normalize(
+                Vector3.Transform(Vector3.UnitX, simulation.Bodies.[bucket].Pose.Orientation)
+            )
+
+        let travel = cutDirection - Vector3.UnitY * Vector3.Dot(cutDirection, Vector3.UnitY)
+
+        if travel.LengthSquared() < 1.0e-6f then
+            Tuning.FeeRakeMaxDeg * MathF.PI / 180.0f
+        else
+            let travel = Vector3.Normalize travel
+            let along = MathF.Abs(Vector3.Dot(face, travel))
+            let rise = MathF.Abs(Vector3.Dot(face, Vector3.UnitY))
+            let rake = MathF.Atan2(rise, along)
+
+            Math.Clamp(
+                rake,
+                Tuning.FeeRakeMinDeg * MathF.PI / 180.0f,
+                Tuning.FeeRakeMaxDeg * MathF.PI / 180.0f
+            )
+
     /// Outward normal of the bucket's open face (local −X, tilted with the
     /// shell). Soil only shears over the lip INTO the bowl when this leads
     /// the edge's motion.

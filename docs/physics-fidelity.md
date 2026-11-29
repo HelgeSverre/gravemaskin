@@ -1,8 +1,8 @@
 # Physical simulation fidelity — audit and plan
 
-Status: **Phase 0 (audit), Phase 1 (measurement harness) and Phase 2A
-(force-gated removal) complete.** §1 is the pre-change baseline; §1.5 is the
-current state and what Phase 2A changed. Everything below is read out of the
+Status: **Phase 0 (audit), Phase 1 (measurement harness), Phase 2A
+(force-gated removal) and Phase 2B (trial-wedge cutting model) complete.**
+§1 is the pre-change baseline; §1.5 and §1.6 record what 2A and 2B changed. Everything below is read out of the
 code or measured with the harness in `tools/Gravemaskin.Experiments`.
 
 Reproduce the numbers:
@@ -161,6 +161,51 @@ wrong force path.
 
 ---
 
+## 1.6 After Phase 2B (current)
+
+The folded N-factors are gone. Cutting force now comes from the static
+equilibrium of a flat-ground failure wedge, minimised over the failure-plane
+angle, with the rake taken from the bucket's actual pose. §4.4 has the
+equation and the cross-check.
+
+| Observable | 2A (topsoil / clay) | 2B (topsoil / clay) |
+| --- | --- | --- |
+| Peak FEE resistance applied | 4 574 / 7 994 N | **2 784 / 2 869 N** |
+| Payload after the stroke | 46.9 / 66.4 kg | 65.8 / 34.3 kg |
+| Peak static load pressure | 11.3 / 18.4 MPa | **9.6 / 12.1 MPa** |
+| Peak implement power | 3.3 / 4.6 kW | 2.7 / 3.4 kW |
+| Cutting ticks force-gated | 5.6 % / 37.6 % | **0 % / 0 %** |
+| Peak reaction ÷ capability | — | 0.45 / 0.42 |
+| Lowest column in probe region | 1.442 / 1.572 m | 1.333 / 1.367 m |
+| Sandbox tick, median (best of 3) | 0.56 ms | 0.55 ms |
+
+Read this as three findings and one open problem:
+
+1. **The old model was uniformly too strong**, by 1.2× (gravel) to 3.3× (clay)
+   at a 45° rake at 0.3 m depth (§4.4a). Clay was the worst case, which is
+   exactly where the game's "stalls in clay" feel came from.
+2. **Digging is now limited by bucket filling, not by soil strength.** The
+   machine is not force-gated at all in the standard stroke (0 % of cutting
+   ticks, peak reaction 42–45 % of capability). The gate remains as correct
+   force accounting and still binds where it should — long reach, poor rake,
+   deep cohesive bites — but the U17 no longer stalls in clay or wet sand.
+   The test that asserted "deep wet sand stalls the stick" now asserts the
+   measured truth: heavy load (8.8 MPa, 41 % of relief), no stall.
+3. **The clay/topsoil ordering inverted, as the reference says it should.**
+   With correct factors, topsoil (φ 40°) resists more than clay (φ 21°) at the
+   same depth, because clay's low friction angle outweighs its cohesion. The
+   old model had clay at 2.4× topsoil.
+4. **Filling is now the dominant behaviour and it is still hand-tuned**
+   (§3.4). Payload varies 34–66 kg between materials on the same open-loop
+   stroke, which is a fill-model artefact as much as a soil difference. That is
+   Phase 2C's job.
+
+Cost: no regression. The wedge solve is ~30 small 2-D evaluations per cutting
+tick; the sandbox is 0.547 ms median (was 0.557 after 2A, 0.635 before).
+Allocation stays at 0 B.
+
+---
+
 ## 2. What the simulation is
 
 Five dynamic bodies (chassis, house, boom, stick, bucket) joined by hinges.
@@ -244,17 +289,29 @@ of this layer is sound.
 One defect, described in §4.1: the moment arm is clamped at 0.03 m **in both
 the velocity and the force path**.
 
-### 3.3 Soil cutting — FEE (`Excavator/Fee.fs`)
+### 3.3 Soil cutting — trial wedge (`Excavator/Fee.fs`)
 
 ```
-F/w = ½·γ·d²·N_γ + c·d·N_c ,   N_γ = 6.0 (G),  N_c = 5.0 (G)
+F/w = γ·d²·N_γ(φ, δ, ρ, β*) + c·d·N_c(φ, δ, ρ, β*)
 ```
 
-with `γ = ρ_bank·g`, `c = Moisture.effectiveCohesion`, `d` clamped to
-`CutMaxDepth`, and a compaction multiplier `0.5 + 0.5·comp/255` (**G**).
-Surcharge is `× (1 + 0.5·fill)` (**G**). The force is applied at the cutting
-edge along `−v̂`, low-passed by `FeeSmoothing = 0.25` per tick (≈ 55 ms time
-constant at 60 Hz), and only while `depth > 0.02 m && |v| > 0.12 m/s`.
+There is **no ½** in front of the gravity term: the published N_γ carries the
+wedge-area factor. (The pre-2B implementation used `½·γ·d²·6`, i.e. an
+effective N_γ of 3.0, which is why the audit's first comparison was wrong by a
+factor of two — see §4.5.)
+
+`N_γ` and `N_c` are obtained by solving the static equilibrium of the failure
+wedge numerically and minimising over the failure-plane angle β; `ρ` is the
+rake from the bucket's pose (`Machine.BucketRake`), `δ = ⅔φ` (**E**). `γ` comes
+from the actual density at the cell's compaction (so loose soil cuts more
+easily because it is lighter), `c` from `Moisture.effectiveCohesion`, `d` is
+clamped to `CutMaxDepth`, and the rake is clamped to 25°–70° where the
+closed forms and the derivation agree. Surcharge is still `× (1 + 0.5·fill)`
+(**G**) — the one remaining multiplier, standing in for N_q until Phase 2C.
+
+The force is applied at the cutting edge along `−v̂`, low-passed by
+`FeeSmoothing = 0.25` per tick (≈ 55 ms time constant at 60 Hz), and only while
+`depth > 0.02 m && |v| > 0.12 m/s`.
 
 Since Phase 2A the demand is compared with the force the implement cylinders
 can deliver at that pose and direction (`Machine.AvailableForceAt`: relief ×
@@ -409,23 +466,34 @@ number presented as this machine's spec is not its spec. Data-honesty defect.
 
 Figures: `docs/physics-baseline/analytic/`.
 
-**(a) FEE N-factors.** The sim uses `N_γ = 6.0`, `N_c = 5.0` for every soil and
-every tool pose. The published trial-wedge closed forms (Reece/McKyes via
-Holz et al., ISARC 2013, eq. 2 with α = 0 and δ = ⅔φ as an estimate) give:
+**(a) FEE N-factors.** The pre-2B model used `½·γ·d²·6 + c·d·5`, i.e. an
+effective `N_γ = 3.0` and `N_c = 5.0` for every soil and every pose. The
+published trial-wedge closed forms (Reece/McKyes via Holz et al., ISARC 2013,
+eq. 2 with α = 0 and δ = ⅔φ) give N-factors that depend on material and rake:
 
-| Soil | φ (L) | c kPa (L) | N_γ @ rake 45° | N_c @ 45° | N_γ @ rake 90° |
-| --- | --- | --- | --- | --- | --- |
-| Topsoil | 40° | 2.1 | 2.06 | 1.25 | 9.36 |
-| Dry sand | 39° | 0 | 1.98 | 1.25 | 8.12 |
-| Wet sand | 33° | 8.7 | 1.59 | 1.25 | 4.04 |
-| Gravel | 44° | 0 | 2.46 | 1.27 | 18.62 |
-| Clay | 21° | 4.8 | **1.11** | **1.32** | 1.54 |
+| Soil | φ | c (kPa) | N_γ @45° | N_γ @70° | N_c @45° | folded ÷ published at 45°, d=0.3 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Topsoil | 40° | 2.1 | 2.06 | 3.40 | 1.25 | 2.05× |
+| Dry sand | 39° | 0 | 1.98 | 3.16 | 1.25 | 1.51× |
+| Wet sand | 33° | 8.7 | 1.59 | 2.13 | 1.25 | 3.05× |
+| Gravel | 44° | 0 | 2.46 | 4.72 | 1.27 | 1.22× |
+| Clay | 21° | 4.8 | 1.11 | 1.15 | 1.32 | **3.28×** |
+| Grass | 38° | 6.5 | 1.90 | 2.94 | 1.25 | 2.84× |
 
-So at a 45° rake the sim over-predicts cutting resistance by **2.4× (gravel) to
-4.4× (clay)**; at a 90° rake it *under*-predicts gravel by 3×. The error is not
-a scale factor — it has the wrong sign for different materials and poses. Clay
-(cohesion-dominated) is the worst case: the sim's cohesion term is 5.0/1.32 ≈
-3.8× the closed form.
+So the folded model over-predicted every material, by **1.2× (gravel) to 3.3×
+(clay)** at a typical 45° rake. The error is not a scale factor: it is
+1.2–2.7× on the gravity term and 3.8–4× on cohesion, so materials where
+cohesion dominates (clay, wet sand, grass) were the worst. At a steep 70° rake
+the sign can flip — gravel's N_γ is 4.72 against the folded 3.0 — which is one
+reason the rake is clamped into the range where the model is credible.
+
+`N_γ` from the numerical derivation agrees with the closed form to four
+significant figures (asserted in `FeeTests` for sand and gravel at 40–60°).
+`N_c` is **not** cross-validated: the sim's cohesion acts on the actual
+failure-plane length `d/sin β` while the published N_c is written against `c·d`,
+and the two minimise β separately. Cohesive materials therefore carry the
+larger uncertainty (model ÷ closed form at d = 0.3 m: 1.23 topsoil, 1.35 wet
+sand, 1.12 clay, 1.45 grass).
 
 **(b) Repose slope.** The `min(0.05c, 0.35)` bonus makes cohesive spoil stand
 far steeper than its friction angle:
@@ -455,14 +523,24 @@ which is visible and affects how much a trench can hold before failing.
   Cat swing torque 74 vs 82 kN·m). `Tuning.fs` freezes one config, which is the
   right call, but it means "spec" numbers carry ±5 %.
 - The reference N-factor formulas were transcribed from a PDF whose Greek
-  symbols did not survive text extraction; the `N_γ` form is fully legible and
-  was reconstructed without ambiguity, `N_c` contains one ambiguous symbol
-  resolved by plausibility (magnitude 1.1–2.9 across the table). **The
-  conclusion in (a) does not depend on that ambiguity**: a constant cannot
-  match a factor that spans 1.1–18.6 across materials and rakes.
-- At rake 90° with δ = ⅔φ the reference itself approaches the singularity the
-  paper warns about (ρ+δ+φ+β → π); those columns are shown for shape, not as
-  targets. Production code needs the published fallback.
+  symbols did not survive text extraction. `N_γ` was reconstructed without
+  ambiguity and is now confirmed independently: the simulator derives it from
+  wedge equilibrium with no shared code and matches to four significant
+  figures. `N_c` contains one ambiguous symbol and remains unconfirmed; the
+  conclusion in (a) leans on `N_γ` and on the *uniform* direction of the folded
+  model's error, not on the exact `N_c`.
+- **A correction to this audit's own arithmetic.** The first version of §4.4
+  compared the folded model against a reference that applied an extra ½ to the
+  gravity term. The published N_γ already includes the wedge-area factor, so
+  every published force in that table was read at half its value and the
+  over-prediction was reported as 2.4–4.4× instead of 1.2–3.3×, with a claimed
+  sign change for gravel that only occurs at steep rakes. The `FeeTests`
+  cross-check against the closed form is what surfaced it. The qualitative
+  finding survived; the numbers did not.
+- At rake 90° with δ = ⅔φ the closed form approaches the singularity the paper
+  warns about (ρ+δ+φ+β → π). The model therefore clamps the rake to 70°, which
+  is inside the range where derivation and closed form agree, and documents the
+  missing published fallback as a limitation rather than inventing one.
 
 ---
 
@@ -538,39 +616,59 @@ tool actually blocked, the cutting edge needs a contact patch (a small collider
 behind the teeth, or an analytic one-sided contact against the heightfield),
 which is now part of Phase 2B's entry condition.
 
-**Revised order.** Phase 2B (real N-factors) is next, because the folded
-constants are a larger error than the missing edge contact: they mis-state
-demand by 2.4–4.4× and by a *different factor per material*, and every force
-decision downstream (including this gate) inherits that. Then the edge contact,
-then bucket filling.
+**Revised order.** Phase 2B (real N-factors) was next, because the folded
+constants were a larger error than the missing edge contact: they mis-state
+demand by 1.2–3.3× and by a *different factor per material*, and every force
+decision downstream (including this gate) inherits that. Done — see §1.6.
+Next: the edge contact, then bucket filling (2C), then hydraulics.
 
-### Phase 2B — Real N-factors, rake, slicing, adhesion
+### Phase 2B — Real N-factors, rake, slicing, adhesion — **IMPLEMENTED (N-factors + rake)**
 
-**Entry condition (from Phase 2A):** accept that the tool is still not *blocked*
-by soil it cannot shear, and add a cutting-edge contact so it is — a small
-collider behind the teeth, or a one-sided analytic contact against the surface
-heightfield. Without it, every force improvement changes the rate of excavation
-but never prevents the bucket sinking into material it cannot fail.
+**What was built.** `Excavator/Fee.fs` is now a trial-wedge model solved
+numerically each tick: the failure angle is found by minimising the blade force
+over β, the rake comes from the bucket's actual pose (`Machine.BucketRake`,
+angle between the bottom plate and the direction of travel in the vertical
+plane, clamped 25°–70°), density comes from the cell's compaction instead of a
+separate multiplier, and the folded constants are gone. `FeeTests` pins the
+physics: width linearity, the d² and d dependence of the two terms,
+monotonicity in friction and rake, finiteness across every material and rake,
+and agreement with the published N_γ to under 2 % for cohesionless soil.
 
-**Change.** Replace `FeeGammaFactor`/`FeeCohesionFactor` with
-`N_γ(φ, δ, ρ, β*)` and `N_c(...)`, minimising over β (failure angle) per slice;
-take rake `ρ` from the actual lip pose; slice the engaged width into 8–16
-pieces using the terrain's local free surface; add the adhesion term; keep the
-surcharge from the *mass* actually ahead of the blade rather than a fill ratio;
-add the singularity fallback.
+**Acceptance, as measured (§1.6).**
+- N_γ matches the published closed form to four significant figures —
+  **met**.
+- Force vs depth shows the d² gravity term and the d cohesion term —
+  **met** (tested directly).
+- The clay/topsoil ratio moves toward the reference ordering — **met, and it
+  inverted**: topsoil now resists more than clay, as the factors say.
+- "Ratio within 0.5–2.0 of the reference" — **met by construction and therefore
+  no longer a meaningful check**. The independent check is the wedge-vs-closed-
+  form agreement for N_γ, which is what the tests assert. For cohesive soil the
+  ratio is 1.12–1.45 because of the `N_c` convention difference, which is
+  documented rather than tuned away.
+- Cutting force no longer saturates the machine in ordinary soil — **met**
+  (0 % gated, peak reaction 42–45 % of capability). This is a finding, and it
+  removes the soil-stall behaviour the game used to have.
 
-**Acceptance.**
-- `analytic/cut-resistance` ratio (sim ÷ reference) within 0.5–2.0 for every
-  material at rake 45°, and the *ordering* across materials is preserved
-  (gravel > dry sand > wet sand > clay at equal depth).
-- Force vs depth shows the correct quadratic gravity term and linear cohesion
-  term separately (fit exponents 1.9–2.1 and 0.9–1.1).
-- Clay/topsoil resistance ratio moves from the measured 2.4× toward the
-  reference 1.3–1.5× at equal depth.
+**Not done in 2B, deliberately.**
+- *Slicing* the lip into 8–16 planes with a per-slice free surface. The
+  full-width assumption (D3) is unchanged; partial engagement still gets the
+  full-width force. This is the next increment and needs the edge contact to be
+  meaningful.
+- *Adhesion* (`N_a`): no `c_a` data exists, and inventing one would be exactly
+  the arbitrary coefficient this plan forbids.
+- *Surcharge from the mass ahead of the blade*: still the `1 + 0.5·fill`
+  multiplier, now the only one left in the cutting path.
+- *Cutting-edge contact*: the tool is still not blocked by soil it cannot
+  shear. With the corrected forces the machine is rarely limited anyway, but
+  that is a consequence, not a fix.
 
-**Stop if** the closed forms cannot be reproduced from a primary source with
-symbols intact; then implement the trial-wedge equilibrium numerically instead
-of the closed form, and document the derivation.
+**Consequence worth stating plainly.** The "digs like a real machine, stalls in
+clay" feel came from over-strong soil, not from the machine. With the corrected
+model the U17 digs clay and wet sand comfortably and the interesting resistances
+are the ones not yet modelled: bucket side friction, the weight of the spoil
+being lifted, tooth bluntness and buried rock. Those are physical, measurable
+and next — not multipliers.
 
 ### Phase 2C — Bucket filling, retention and discharge
 

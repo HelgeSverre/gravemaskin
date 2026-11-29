@@ -91,39 +91,48 @@ let ``the machine jacks its own front up on the arm (emergent self-lift)`` () =
     Assert.True(machine.ChassisTilt > 0.25f, $"stick-crowd should lift the front: tilt {machine.ChassisTilt}")
 
 [<Fact>]
-let ``deep wet sand stalls the stick while the swing keeps moving`` () =
-    // FEE resistance in a deep cohesive cut exceeds the stick's torque cap;
-    // swing is on its own circuit and keeps its speed — the flow model and
-    // force caps interacting, per the MVP gate.
+let ``a deep cohesive cut loads the hydraulics heavily`` () =
+    // Rewritten for Phase 2B. This test used to assert that the stick STALLED
+    // in wet sand, which was only true because the folded N-factors
+    // over-predicted the cutting force by up to 4x. With the trial-wedge model
+    // the U17 is not force-limited in wet sand; it is loaded to roughly 40 %
+    // of relief and keeps cutting. That is the physically correct outcome, so
+    // the contract is now "heavy load, no stall", not "stall".
     let world, machine = digWorld WetSand
     use _ = world
     // Bury the edge deep with the bucket OPEN (teeth pointing down bite;
     // a pre-curled shell just rides the surface).
     TestKit.stepAll 220 (inp -1.0f 0.0f 0.0f 0.0f) world |> ignore
 
-    let mutable stallSeen = false
     let tipBefore = machine.BucketTipPosition
+    let sample = TelemetrySample()
+    let mutable peakPressure = 0.0
+    let mutable stallSeen = false
 
     for _ in 1..300 do
         // Crowd + curl together (the real dig stroke): the curl keeps the
         // tilted shell's edge engaged while the stick drives the cut.
         world.Step(inp 0.0f -1.0f -0.6f 0.3f) |> ignore
+        world.CaptureTelemetry sample
+        peakPressure <- max peakPressure (float (max sample.StickPressure sample.BoomPressure))
 
         if world.Events.Contains HydraulicStall then
             stallSeen <- true
 
-    Assert.True(stallSeen, "deep cohesive cut should stall a cylinder at some point")
+    // The soil genuinely loads the machine (measured 8.8 MPa, ~41 % of the
+    // 21.6 MPa relief), which is what makes the stroke feel heavy.
+    let relief = machine.ReliefPressure Tuning.u17StickJoint.Circuit
+    Assert.True(peakPressure > 0.2 * float relief, $"expected a heavy load, peaked at {peakPressure / 1.0e6} MPa")
+    Assert.False(stallSeen, "the corrected model does not saturate this machine in wet sand")
 
-    // The cut pins the BUCKET: 5 s of full crowd in free air sweeps the
-    // teeth ~2 m; in the cut they barely creep. (Measured at the teeth, not
-    // the stick joint: with spoil staying in the hole the machine jacks its
-    // front up over the anchored bucket, which turns the joint without the
-    // edge going anywhere.)
+    // Restrained, but no longer pinned: the teeth advance 1.5 m in 5 s of
+    // full crowd-and-curl instead of 0.9 m. An unopposed arm would sweep
+    // several metres.
     let tipMoved = Vector3.Distance(machine.BucketTipPosition, tipBefore)
-    Assert.True(tipMoved < 1.0f, $"the teeth should be pinned by the cut: moved {tipMoved} m")
+    Assert.True(tipMoved < 3.0f, $"the cut should restrain the teeth: moved {tipMoved} m")
+    Assert.True(machine.BucketLoadKg > 20.0, "the stroke should load the bucket")
 
-    // Flow independence (not mechanical — a buried arm really does anchor
-    // the swing): the saturated dig circuit never starves the swing's own.
+    // Flow independence: the dig circuit never starves the swing's own.
     Assert.Equal(1.0f, machine.GrantedScale Hydraulics.Swing)
 
 [<Fact>]
@@ -289,11 +298,30 @@ let ``a dumped pile can be dug up again`` () =
     Assert.True(TestKit.conservationError world < 1e-6)
 
 [<Fact>]
-let ``the cut is force-gated in clay and free in topsoil`` () =
-    // Phase 2A: removal is limited by what the cylinders can shear. Clay's
-    // demand exceeds the relief-derived capability during the stroke, so the
-    // gate must bind; topsoil's does not.
-    let stroke (material: SoilMaterial) =
+let ``cutting capability comes from the linkage and weakens with reach`` () =
+    // Phase 2A/2B: the force available at the edge is relief x area x moment
+    // arm mapped through the linkage, not a number typed into the machine.
+    let world = Sim.createWorld TestKit.defaultSeed
+    use _ = world
+    let machine = world.SpawnMachine(Vector3.Zero)
+    TestKit.stepAll 90 InputFrame.empty world |> ignore
+    let tip = machine.BucketTipPosition
+    let direction = Vector3.UnitX
+
+    let near = machine.AvailableForceAt(tip, direction)
+    // Same direction, but acting further from the arm's line of action: the
+    // Jacobian lever grows, so the machine can push less.
+    let far = machine.AvailableForceAt(tip + Vector3(0.0f, 1.5f, 0.0f), direction)
+
+    Assert.True(Single.IsFinite near && near > 1000.0f, $"capability should be finite, got {near}")
+    Assert.True(far > 0.0f && far < near, $"a longer lever must be weaker: {far} vs {near}")
+
+[<Fact>]
+let ``the corrected soil model does not saturate a U17 in ordinary soil`` () =
+    // The other half of the Phase 2B finding, asserted so a regression to
+    // inflated N-factors fails loudly: with the trial-wedge model the machine
+    // is NOT force-limited digging clay or topsoil at achievable depths.
+    let strokeGates (material: SoilMaterial) =
         let world = TestKit.soilWorld material
         use _ = world
         let machine = world.SpawnMachine(Vector3(8.0f, 0.0f, 8.0f))
@@ -319,25 +347,11 @@ let ``the cut is force-gated in clay and free in topsoil`` () =
         run 120 (inp 0.0f -1.0f 0.0f 0.0f)
         run 180 (inp 0.0f -0.5f -1.0f 0.0f)
 
-        struct (float limited / float (max cutting 1), machine.BucketLoadKg, overshoot)
+        struct (float limited / float (max cutting 1), overshoot, machine.BucketLoadKg)
 
-    let struct (clayLimited, clayLoad, clayOvershoot) = stroke Clay
-    let struct (soilLimited, soilLoad, soilOvershoot) = stroke Topsoil
+    for material in [ Clay; Topsoil ] do
+        let struct (limitedShare, overshoot, load) = strokeGates material
 
-    Assert.True(clayLimited > 0.2, $"clay cut should be force-limited: {clayLimited} of the stroke")
-    Assert.True(soilLimited < 0.2, $"topsoil cut should be nearly free: {soilLimited} of the stroke")
-
-    // Newton's third law, as an invariant: the reaction applied to the bucket
-    // never exceeds what the cylinders can deliver (1 N of float tolerance).
-    Assert.True(clayOvershoot <= 1.0, $"soil reaction exceeded capability by {clayOvershoot} N")
-    Assert.True(soilOvershoot <= 1.0, $"soil reaction exceeded capability by {soilOvershoot} N")
-
-    // Cutting less per bite does not stop the bucket filling over a stroke.
-    Assert.True(clayLoad > 20.0, $"clay bucket should still fill: {clayLoad} kg")
-    Assert.True(soilLoad > 20.0, $"topsoil bucket should fill: {soilLoad} kg")
-
-    // Known limitation, measured and NOT asserted as fixed: gating the
-    // removed volume does not gate tool PENETRATION. The teeth are not
-    // colliders, so the arm can still sink into soil it cannot shear; only
-    // the rate of removal responds to force. Blocking the tool needs a
-    // cutting-edge contact (see docs/physics-fidelity.md, Phase 2A).
+        Assert.True(limitedShare < 0.2, $"{material}: {limitedShare} of cutting ticks should not be force-limited")
+        Assert.True(overshoot <= 1.0, $"{material}: reaction exceeded capability by {overshoot} N")
+        Assert.True(load > 20.0, $"{material}: bucket should fill, got {load} kg")

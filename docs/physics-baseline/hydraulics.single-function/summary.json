@@ -8,7 +8,7 @@
   "sampleEvery": 1,
   "samples": 300,
   "telemetryHash": "0xcbcb8bed1e141d43",
-  "stepMs": {"mean": 0.315254, "median": 0.247, "p95": 0.354333, "max": 12.069708},
+  "stepMs": {"mean": 0.361098, "median": 0.274125, "p95": 0.536, "max": 13.301375},
   "allocBytes": {"median": 0, "max": 304},
   "checks": [
     {"name": "full flow granted", "expected": "scale = 1", "measured": "1", "verdict": "pass"},

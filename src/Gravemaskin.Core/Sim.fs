@@ -151,6 +151,9 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
     /// Cut soil waiting on the blade (kg per material) — mass in flight.
     member _.SpillPending = spillPending
 
+    /// Depth of the last cut below the local bench (m); 0 when not cutting.
+    member _.CutDepth = lastCutDepth
+
     /// Share of the last bite the machine had the cutting force to shear
     /// (0..1). 1 means the cut was not force-limited; < 1 means the cylinders
     /// are against relief on soil.
@@ -317,8 +320,10 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
                 // replaces the linear share with a yield criterion.
                 let cutDirection = Vector3.Normalize edgeVelocity
 
+                let rake = m.BucketRake cutDirection
+
                 let demand =
-                    Fee.resistanceAt m.CutMaxDepth props compByte moistByte depth m.CutWidth
+                    Fee.resistance props rake compByte moistByte m.CutMaxDepth depth m.CutWidth
                     * (1.0f + Tuning.FeeSurchargeFactor * fill)
 
                 let available =

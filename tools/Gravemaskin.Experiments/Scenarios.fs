@@ -526,29 +526,28 @@ module Scenarios =
                       info "lowest column in probe region" "start was 2.0 m" $"{format hole} m"
                       info "mean force gate while cutting" "1 = unrestricted" $"{format gateMean}" ]
 
+                // Phase 2B: with the trial-wedge model the U17 is not
+                // force-limited in any of these materials at achievable
+                // depths — that is a finding, so it is asserted (a regression
+                // to inflated N-factors would fail here).
+                let loadRatio =
+                    let force = Columns.get columns "cut_force"
+                    let available = Columns.get columns "cut_available"
+                    let mutable worst = 0.0
+
+                    for i in 0 .. force.Length - 1 do
+                        if i < available.Length && available.[i] > 1.0 && force.[i] > 0.0 then
+                            worst <- max worst (force.[i] / available.[i])
+
+                    worst
+
                 let materialChecks =
-                    match material with
-                    | Clay ->
-                        // The point of force gating: a cohesive material that
-                        // demands more than the relief setting can only be
-                        // taken in part, however hard the operator pulls.
-                        // The bit depth is reported, not asserted: gating the
-                        // REMOVED VOLUME does not gate tool penetration (the
-                        // teeth are not colliders), so the geometric depth
-                        // grows while the bench stays high. See the audit's
-                        // Phase 2A result.
-                        [ pass
-                              "force limits the cut for much of the stroke"
-                              "> 20% of cutting ticks gated"
-                              limitedPercent
-                              (limitedShare > 0.2)
-                          info "peak geometric cut depth" "not a removal metric" $"{format peakDepth} m" ]
-                    | _ ->
-                        [ pass
-                              "the cut proceeds nearly unrestricted"
-                              "< 20% of cutting ticks gated"
-                              limitedPercent
-                              (limitedShare < 0.2) ]
+                    [ pass
+                          "the machine is not force-limited here"
+                          "< 20% of cutting ticks gated"
+                          limitedPercent
+                          (limitedShare < 0.2)
+                      info "peak reaction / capability" "1.0 would mean saturated" $"{format loadRatio}" ]
 
                 let baseChecks = baseChecks @ materialChecks
 

@@ -8,7 +8,7 @@
   "sampleEvery": 1,
   "samples": 780,
   "telemetryHash": "0xd8572fe8c00866dc",
-  "stepMs": {"mean": 0.263025, "median": 0.258208, "p95": 0.323583, "max": 1.022917},
+  "stepMs": {"mean": 0.393632, "median": 0.350834, "p95": 0.555958, "max": 1.134167},
   "allocBytes": {"median": 0, "max": 0},
   "checks": [
     {"name": "arm lifts before the load builds", "expected": "peak tip height > start + 0.2 m", "measured": "0.3184 -> peak 2.045 -> -0.1309 m", "verdict": "pass"},

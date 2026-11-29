@@ -1,21 +1,21 @@
 {
-  "generated": "2026-11-29T21:41:57.2016720Z",
+  "generated": "2026-11-29T22:13:09.1507840Z",
   "scenarios": [
-    {"name": "machine.boom-lift", "samples": 420, "hash": "0xbd2ce1ce4f3b112d", "failed": 0, "stepMs": {"median": 0.250833, "p95": 0.284, "max": 9.852}, "allocBytes": {"median": 0, "max": 49504}},
-    {"name": "hydraulics.single-function", "samples": 300, "hash": "0xcbcb8bed1e141d43", "failed": 0, "stepMs": {"median": 0.247, "p95": 0.354333, "max": 12.069708}, "allocBytes": {"median": 0, "max": 304}},
-    {"name": "hydraulics.flow-sharing", "samples": 360, "hash": "0xfb72f6a8e5c73544", "failed": 0, "stepMs": {"median": 0.247959, "p95": 0.30425, "max": 0.35075}, "allocBytes": {"median": 0, "max": 0}},
-    {"name": "machine.lift-capacity", "samples": 780, "hash": "0xd8572fe8c00866dc", "failed": 0, "stepMs": {"median": 0.258208, "p95": 0.323583, "max": 1.022917}, "allocBytes": {"median": 0, "max": 0}},
-    {"name": "soil.dig-cycle-topsoil", "samples": 451, "hash": "0xa1eedfa1aa3ae520", "failed": 0, "stepMs": {"median": 0.421834, "p95": 3.226291, "max": 9.2615}, "allocBytes": {"median": 0, "max": 24648}},
-    {"name": "soil.dig-cycle-clay", "samples": 451, "hash": "0x5fa721ca5640496e", "failed": 0, "stepMs": {"median": 0.533292, "p95": 0.907542, "max": 4.943458}, "allocBytes": {"median": 0, "max": 584}},
-    {"name": "system.dig-swing-dump", "samples": 701, "hash": "0x0d152964e82d09f0", "failed": 0, "stepMs": {"median": 0.19675, "p95": 0.584334, "max": 0.777834}, "allocBytes": {"median": 0, "max": 584}},
-    {"name": "tracks.drawbar", "samples": 360, "hash": "0x852711e29badff79", "failed": 0, "stepMs": {"median": 0.097375, "p95": 0.133709, "max": 0.170291}, "allocBytes": {"median": 0, "max": 0}},
-    {"name": "tracks.pivot-turn", "samples": 420, "hash": "0x152b52fe42a25b60", "failed": 0, "stepMs": {"median": 0.099833, "p95": 0.1375, "max": 0.158834}, "allocBytes": {"median": 0, "max": 0}},
-    {"name": "perf.tick-budget", "samples": 61, "hash": "0xae6a88e2462cbb30", "failed": 0, "stepMs": {"median": 0.525375, "p95": 0.655166, "max": 0.739959}, "allocBytes": {"median": 0, "max": 864}}
+    {"name": "machine.boom-lift", "samples": 420, "hash": "0xbd2ce1ce4f3b112d", "failed": 0, "stepMs": {"median": 0.291334, "p95": 0.484459, "max": 10.71525}, "allocBytes": {"median": 0, "max": 304}},
+    {"name": "hydraulics.single-function", "samples": 300, "hash": "0xcbcb8bed1e141d43", "failed": 0, "stepMs": {"median": 0.274125, "p95": 0.536, "max": 13.301375}, "allocBytes": {"median": 0, "max": 304}},
+    {"name": "hydraulics.flow-sharing", "samples": 360, "hash": "0xfb72f6a8e5c73544", "failed": 0, "stepMs": {"median": 0.279, "p95": 0.417291, "max": 1.201041}, "allocBytes": {"median": 0, "max": 0}},
+    {"name": "machine.lift-capacity", "samples": 780, "hash": "0xd8572fe8c00866dc", "failed": 0, "stepMs": {"median": 0.350834, "p95": 0.555958, "max": 1.134167}, "allocBytes": {"median": 0, "max": 0}},
+    {"name": "soil.dig-cycle-topsoil", "samples": 451, "hash": "0x6ccece0e59d9f8ba", "failed": 0, "stepMs": {"median": 0.319584, "p95": 3.729708, "max": 9.731792}, "allocBytes": {"median": 0, "max": 864}},
+    {"name": "soil.dig-cycle-clay", "samples": 451, "hash": "0x1dc5cd6212e2b986", "failed": 0, "stepMs": {"median": 0.211625, "p95": 2.307958, "max": 6.680333}, "allocBytes": {"median": 0, "max": 584}},
+    {"name": "system.dig-swing-dump", "samples": 701, "hash": "0xa037bead8d779505", "failed": 0, "stepMs": {"median": 0.227083, "p95": 0.617375, "max": 3.228791}, "allocBytes": {"median": 0, "max": 904}},
+    {"name": "tracks.drawbar", "samples": 360, "hash": "0x852711e29badff79", "failed": 0, "stepMs": {"median": 0.118625, "p95": 0.161125, "max": 0.287}, "allocBytes": {"median": 0, "max": 0}},
+    {"name": "tracks.pivot-turn", "samples": 420, "hash": "0x152b52fe42a25b60", "failed": 0, "stepMs": {"median": 0.080709, "p95": 0.142958, "max": 0.233083}, "allocBytes": {"median": 0, "max": 0}},
+    {"name": "perf.tick-budget", "samples": 61, "hash": "0x291b5f50355f3d9e", "failed": 0, "stepMs": {"median": 0.520833, "p95": 0.685208, "max": 0.840792}, "allocBytes": {"median": 0, "max": 584}}
   ],
-  "determinism": {"equal": true, "hashA": "0xa1eedfa1aa3ae520", "hashB": "0xa1eedfa1aa3ae520"},
+  "determinism": {"equal": true, "hashA": "0x6ccece0e59d9f8ba", "hashB": "0x6ccece0e59d9f8ba"},
   "analytic": [
     {"name": "analytic/cut-resistance", "rows": 366},
-    {"name": "analytic/n-factors", "rows": 24},
+    {"name": "analytic/n-factors", "rows": 18},
     {"name": "analytic/failure-limits", "rows": 6},
     {"name": "analytic/ground-pressure", "rows": 3}
   ]

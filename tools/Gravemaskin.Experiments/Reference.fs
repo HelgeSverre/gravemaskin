@@ -20,8 +20,10 @@ module Reference =
 
     /// Tool–soil friction angle. Steel on soil is usually taken as roughly
     /// two thirds of the internal friction angle; no machine-specific value
-    /// was available. (E)
-    let toolSoilFriction (props: SoilProperties) = (2.0f / 3.0f) * props.FrictionAngle
+    /// was available. Shared with the simulator through Tuning so the
+    /// comparison isolates the geometry, not the assumption. (E)
+    let toolSoilFriction (props: SoilProperties) =
+        Tuning.ToolSoilFrictionRatio * props.FrictionAngle
 
     /// Failure-plane angle that minimises a trial-wedge factor, over the
     /// physically admissible range. (L: method of trial wedges, McKyes 1985)
@@ -81,14 +83,17 @@ module Reference =
         struct (ng, nc, struct (betag, betac))
 
     /// Reference cutting resistance per unit width (N/m):
-    ///   F/w = ½·γ·d²·N_γ + c·d·N_c
-    /// Same structural form as the sim's `Fee`, so a difference is a
-    /// difference in the N-factors and nothing else. (L structure, E δ)
+    ///   F/w = γ·d²·N_γ + c·d·N_c
+    ///
+    /// Note there is NO ½ in front of the gravity term: the published N_γ
+    /// already carries the wedge-area factor (its closed form has a 2 in the
+    /// denominator). An earlier version of this file applied an extra ½ and
+    /// therefore read every published force at half its value.
     let cuttingForcePerWidth (props: SoilProperties) (rakeDegrees: float32) (depth: float32) =
         let struct (ng, nc, _) = mckyes props rakeDegrees
         let gamma = float32 props.BankDensity * 9.81f
         let c = float32 (props.Cohesion / 1.0f<kPa>) * 1000.0f
-        0.5f * gamma * depth * depth * ng + c * depth * nc
+        gamma * depth * depth * ng + c * depth * nc
 
     /// Hydraulic cylinder force at relief for a given active area (N). (A)
     let cylinderForce (pressure: float32) (area: float32) = pressure * area

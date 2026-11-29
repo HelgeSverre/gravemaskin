@@ -200,3 +200,41 @@ Two things this corrected in the audit:
 Cost: the small dig bed's median tick roughly doubles (0.25 → 0.44 ms) because a
 force-limited cut keeps the bucket in contact, so terrain tiles are rebuilt far
 more often. The sandbox is unchanged (0.56 ms best-of-3). Filed as Phase 7.
+
+## 2026-11-29 — Phase 2B: trial-wedge cutting model
+
+The folded FEE constants (`½·γ·d²·6 + c·d·5`) are gone. `Excavator/Fee.fs` now
+solves the flat-ground failure wedge's static equilibrium numerically, minimises
+the blade force over the failure-plane angle, and takes the rake from the
+bucket's pose (`Machine.BucketRake`: bottom plate against the direction of
+travel, clamped 25–70° where the model is credible). Density comes from the
+cell's compaction, so the separate compaction multiplier is removed. The
+surcharge multiplier is the only tuned coefficient left in the cutting path.
+
+Cross-check: the numerical derivation reproduces the published N_gamma closed
+form to four significant figures for cohesionless soil (asserted in
+`FeeTests`). `N_c` is not cross-validated — the sim's cohesion acts on the
+failure-plane length d/sin β while the closed form is written against c·d — so
+cohesive materials carry the larger uncertainty (model/closed 1.12–1.45 at
+d = 0.3 m), documented rather than tuned.
+
+Measured consequences:
+
+- The folded model over-predicted every material, 1.2× (gravel) to 3.3× (clay)
+  at a 45° rake. Clay was the worst case, which is where the "stalls in clay"
+  feel came from.
+- The U17 is no longer force-limited in the standard stroke at all (0% of
+  cutting ticks gated, peak reaction 42–45% of capability). Digging is now
+  limited by bucket filling, which is still hand-tuned — Phase 2C.
+- Clay/topsoil ordering inverted, as the factors say it should: topsoil
+  (φ 40°) resists more than clay (φ 21°) at equal depth.
+- The `deep wet sand stalls the stick` test now asserts the measured truth
+  instead: heavy load (8.8 MPa, 41% of relief), no stall. The stall contract
+  is covered where it is physical, in `MachineTests`.
+
+Also corrected in the audit: the first version of §4.4 applied an extra ½ to
+the published gravity term and so reported the folded model's error as
+2.4–4.4× instead of 1.2–3.3×. The independent wedge check is what caught it.
+
+Cost: no regression. Sandbox 0.547 ms median (best of 3) vs 0.557 after 2A and
+0.635 before; 0 B allocation.

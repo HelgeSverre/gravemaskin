@@ -7,17 +7,18 @@
   "timingRepetitions": 1,
   "sampleEvery": 2,
   "samples": 701,
-  "telemetryHash": "0x0d152964e82d09f0",
-  "stepMs": {"mean": 0.251878, "median": 0.19675, "p95": 0.584334, "max": 0.777834},
-  "allocBytes": {"median": 0, "max": 584},
+  "telemetryHash": "0xa037bead8d779505",
+  "stepMs": {"mean": 0.28457, "median": 0.227083, "p95": 0.617375, "max": 3.228791},
+  "allocBytes": {"median": 0, "max": 904},
   "checks": [
-    {"name": "bucket fills", "expected": "> 20 kg", "measured": "46.9 kg", "verdict": "pass"},
-    {"name": "soil resists the cut", "expected": "peak FEE force > 0", "measured": "4574 N", "verdict": "pass"},
-    {"name": "mass is conserved end-to-end", "expected": "< 1e-6 relative", "measured": "4.22E-011", "verdict": "pass"},
+    {"name": "bucket fills", "expected": "> 20 kg", "measured": "65.76 kg", "verdict": "pass"},
+    {"name": "soil resists the cut", "expected": "peak FEE force > 0", "measured": "2784 N", "verdict": "pass"},
+    {"name": "mass is conserved end-to-end", "expected": "< 1e-6 relative", "measured": "9.82E-011", "verdict": "pass"},
     {"name": "soil reaction never exceeds available cutting force", "expected": "<= 1 N overshoot", "measured": "0 N", "verdict": "pass"},
-    {"name": "lowest column in probe region", "expected": "start was 2.0 m", "measured": "1.442 m", "verdict": "info"},
-    {"name": "mean force gate while cutting", "expected": "1 = unrestricted", "measured": "0.9938", "verdict": "info"},
-    {"name": "the cut proceeds nearly unrestricted", "expected": "< 20% of cutting ticks gated", "measured": "5.479 percent", "verdict": "pass"},
-    {"name": "bucket pours out", "expected": "tail payload < 10% of peak", "measured": "0 / 46.9 kg", "verdict": "pass"}
+    {"name": "lowest column in probe region", "expected": "start was 2.0 m", "measured": "1.398 m", "verdict": "info"},
+    {"name": "mean force gate while cutting", "expected": "1 = unrestricted", "measured": "1", "verdict": "info"},
+    {"name": "the machine is not force-limited here", "expected": "< 20% of cutting ticks gated", "measured": "0 percent", "verdict": "pass"},
+    {"name": "peak reaction / capability", "expected": "1.0 would mean saturated", "measured": "0.4478", "verdict": "info"},
+    {"name": "bucket pours out", "expected": "tail payload < 10% of peak", "measured": "0 / 65.76 kg", "verdict": "pass"}
   ]
 }

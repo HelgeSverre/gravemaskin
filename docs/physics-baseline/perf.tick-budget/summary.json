@@ -7,9 +7,9 @@
   "timingRepetitions": 3,
   "sampleEvery": 10,
   "samples": 61,
-  "telemetryHash": "0xae6a88e2462cbb30",
-  "stepMs": {"mean": 0.405555, "median": 0.525375, "p95": 0.655166, "max": 0.739959},
-  "allocBytes": {"median": 0, "max": 864},
+  "telemetryHash": "0x291b5f50355f3d9e",
+  "stepMs": {"mean": 0.401787, "median": 0.520833, "p95": 0.685208, "max": 0.840792},
+  "allocBytes": {"median": 0, "max": 584},
   "checks": [
     {"name": "body count", "expected": "BEPU bodies at end (all sets)", "measured": "5", "verdict": "info"},
     {"name": "awake bodies", "expected": "active set count", "measured": "0", "verdict": "info"},

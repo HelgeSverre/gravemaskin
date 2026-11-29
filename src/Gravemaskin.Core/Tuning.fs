@@ -243,10 +243,22 @@ module Tuning =
         elif name.Contains "U17" || name.Contains "u17" then u17Rig
         else tb216Rig
 
-    /// FEE calibration knobs (see Excavator/Fee.fs — folded N-factors).
-    /// Expect hand-tuning; that is their job.
-    let FeeGammaFactor = 6.0f
-    let FeeCohesionFactor = 5.0f
+    /// Trial-wedge cutting model (Excavator/Fee.fs).
+    ///
+    /// Tool–soil friction as a fraction of the internal friction angle:
+    /// steel on soil is commonly taken as about two thirds. (E — no
+    /// machine-specific measurement exists.)
+    let ToolSoilFrictionRatio = 0.667f
+    /// Rake range passed to the wedge solution. Below the minimum the blade
+    /// lies almost flat in the soil and the wedge term diverges; above the
+    /// maximum the force triangle approaches its singularity and the
+    /// published fallback needs tuned constants we do not have. Inside this
+    /// range the closed forms and the numerical derivation agree. (L/E)
+    let FeeRakeMinDeg = 25.0f
+    let FeeRakeMaxDeg = 70.0f
+    /// Failure-plane angle search range (from horizontal). (L)
+    let FeeBetaMinDeg = 3.0f
+    let FeeBetaMaxDeg = 84.0f
     /// Low-pass on the dig resistance (per-tick lerp) so force never pops
     /// crossing cell boundaries.
     let FeeSmoothing = 0.25f

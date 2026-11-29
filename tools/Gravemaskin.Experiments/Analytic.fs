@@ -79,26 +79,35 @@ module Analytic =
             let props = Tuning.soil material
             let name = materialName material
 
+            // The shipped model at bank density, dry, unit width.
             let sim =
                 depths
-                |> Array.map (fun d -> float (Fee.resistanceAt 0.6f props 255uy 0uy (float32 d) 1.0f))
+                |> Array.map (fun d -> float (Fee.cuttingForcePerWidth props 0.785f (float32 d)))
 
-            let ref45 =
+            // The published closed form (Reece/McKyes via Holz eq. 2) at the
+            // same rake — independent of the numerical derivation.
+            let closed =
                 depths
                 |> Array.map (fun d -> float (Reference.cuttingForcePerWidth props 45.0f (float32 d)))
 
-            let ref90 =
-                depths
-                |> Array.map (fun d -> float (Reference.cuttingForcePerWidth props 90.0f (float32 d)))
+            // The folded model this replaced (N_gamma 6, N_c 5), quoted from
+            // the pre-2B code, for the before/after figure.
+            let gamma = float32 props.BankDensity * 9.81f
+            let cohesion = float32 (props.Cohesion / 1.0f<kPa>) * 1000.0f
 
-            let ratio = Array.map2 (fun s r -> if r > 0.0 then s / r else nan) sim ref45
+            let folded =
+                depths
+                |> Array.map (fun d ->
+                    float (0.5f * gamma * float32 d * float32 d * 6.0f + cohesion * float32 d * 5.0f))
+
+            let ratio = Array.map2 (fun a b -> if b > 0.0 then a / b else nan) sim closed
 
             let csv = Path.Combine(directory, name + ".csv")
 
             writeCsv
                 csv
-                [| "depth"; "sim_N_per_m"; "ref_rake45_N_per_m"; "ref_rake90_N_per_m"; "ratio_sim_ref45" |]
-                (Array.init depths.Length (fun i -> [| depths.[i]; sim.[i]; ref45.[i]; ref90.[i]; ratio.[i] |]))
+                [| "depth"; "model_N_per_m"; "closed_form_N_per_m"; "folded_model_N_per_m"; "ratio_model_closed" |]
+                (Array.init depths.Length (fun i -> [| depths.[i]; sim.[i]; closed.[i]; folded.[i]; ratio.[i] |]))
 
             plot
                 (Path.Combine(directory, name + ".svg"))
@@ -106,14 +115,15 @@ module Analytic =
                 "N/m"
                 "depth"
                 depths
-                [ "sim_N_per_m", sim; "ref_rake45_N_per_m", ref45; "ref_rake90_N_per_m", ref90 ]
+                [ "model_N_per_m", sim; "closed_form_N_per_m", closed; "folded_model_N_per_m", folded ]
 
             rows <- rows + depths.Length
 
         rows
 
-    /// N-factor table: what the published closed forms give for each material
-    /// at two rake angles, next to the two folded constants the sim uses.
+    /// N-factor table: the published closed forms next to the shipped model's
+    /// effective factors at a 0.3 m bite. For cohesionless soil the two N_gamma
+    /// columns must agree — that is the cross-implementation check.
     let private nFactors (outDir: string) =
         let directory = Path.Combine(outDir, "analytic", "n-factors")
         Directory.CreateDirectory directory |> ignore
@@ -122,28 +132,47 @@ module Analytic =
             [ for material in materials do
                   let props = Tuning.soil material
 
-                  for rake in [ 45.0f; 60.0f; 75.0f; 90.0f ] do
+                  for rake in [ 45.0f; 60.0f; 70.0f ] do
                       let struct (ng, nc, struct (betag, betac)) = Reference.mckyes props rake
-                      let simNg = Tuning.FeeGammaFactor
-                      let simNc = Tuning.FeeCohesionFactor
+                      // The shipped model's effective factors at a 0.3 m bite,
+                      // decomposed by evaluating it with and without cohesion.
+                      let gamma = float32 props.BankDensity * 9.81f
+                      let cohesion = float32 (props.Cohesion / 1.0f<kPa>) * 1000.0f
+                      let depth = 0.3f
+                      let rho = rake * MathF.PI / 180.0f
+                      let phi = props.FrictionAngle
+
+                      let modelGamma =
+                          if gamma > 0.0f then
+                              // N_gamma multiplies γ·d²: the closed form already
+                              // carries the wedge-area factor, so there is no ½.
+                              Fee.forcePerWidth phi gamma 0.0f rho depth / (gamma * depth * depth)
+                          else
+                              0.0f
+
+                      let modelCohesion =
+                          if cohesion > 0.0f then
+                              Fee.forcePerWidth phi 0.0f cohesion rho depth / (cohesion * depth)
+                          else
+                              0.0f
 
                       yield
                           [| float (Volume.byteOfMaterial material)
-                             float props.FrictionAngle * 180.0 / Math.PI
+                             float phi * 180.0 / Math.PI
                              float props.Cohesion
                              float rake
                              float ng
                              float nc
                              float betag * 180.0 / Math.PI
                              float betac * 180.0 / Math.PI
-                             float simNg
-                             float simNc |] ]
+                             float modelGamma
+                             float modelCohesion |] ]
 
         writeCsv
             (Path.Combine(directory, "n-factors.csv"))
             [| "material"; "phi_deg"; "cohesion_kpa"; "rake_deg"
                "n_gamma_ref"; "n_c_ref"; "beta_gamma_deg"; "beta_c_deg"
-               "n_gamma_sim"; "n_c_sim" |]
+               "n_gamma_model"; "n_c_model" |]
             (Array.ofList rows)
 
         List.length rows
