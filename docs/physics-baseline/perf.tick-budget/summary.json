@@ -1,0 +1,17 @@
+{
+  "name": "perf.tick-budget",
+  "purpose": "Per-tick cost and allocation of the full sandbox world while digging.",
+  "notes": "The shipped 64 × 64 m sandbox terrain (256 × 48 × 256 cells), seeded scenery off, machine digging with the standard stroke. Reported timings are the mean, p95 and maximum of individual ticks on the current machine — a baseline for before/after comparison, not a platform guarantee.",
+  "seed": 99,
+  "ticks": 600,
+  "sampleEvery": 10,
+  "samples": 61,
+  "telemetryHash": "0xe3363c654cd290f6",
+  "stepMs": {"mean": 0.391345, "median": 0.491, "p95": 0.582584, "max": 1.031125},
+  "allocBytes": {"median": 0, "max": 584},
+  "checks": [
+    {"name": "body count", "expected": "BEPU bodies at end (all sets)", "measured": "5", "verdict": "info"},
+    {"name": "awake bodies", "expected": "active set count", "measured": "0", "verdict": "info"},
+    {"name": "live soil packets", "expected": "cap is 3000", "measured": "0", "verdict": "info"}
+  ]
+}

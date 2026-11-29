@@ -1,0 +1,18 @@
+{
+  "name": "soil.dig-cycle-topsoil",
+  "purpose": "Digging stroke in a single soil material: resistance, fill and hole formation.",
+  "notes": "Same stroke the DigTests integration contract uses. The soil bed is 2 m deep, 0.25 m cells. Resistance is the smoothed FEE force; payload is the ledgered bucket load scalar.",
+  "seed": 777,
+  "ticks": 900,
+  "sampleEvery": 2,
+  "samples": 451,
+  "telemetryHash": "0xf3cf82aa14afd3ae",
+  "stepMs": {"mean": 1.104137, "median": 0.260416, "p95": 3.12175, "max": 8.851042},
+  "allocBytes": {"median": 0, "max": 25512},
+  "checks": [
+    {"name": "bucket fills", "expected": "> 20 kg", "measured": "43.86 kg", "verdict": "pass"},
+    {"name": "soil resists the cut", "expected": "peak FEE force > 0", "measured": "4497 N", "verdict": "pass"},
+    {"name": "mass is conserved end-to-end", "expected": "< 1e-6 relative", "measured": "3.76E-011", "verdict": "pass"},
+    {"name": "lowest column in probe region", "expected": "start was 2.0 m", "measured": "1.438 m", "verdict": "info"}
+  ]
+}

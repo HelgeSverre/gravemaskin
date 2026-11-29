@@ -57,6 +57,15 @@ type ClumpPool() =
         for i in 0 .. count - 1 do
             totals.[int materials.[i]] <- totals.[int materials.[i]] + masses.[i]
 
+    /// Total in-flight mass (kg), all materials — telemetry only.
+    member _.TotalMass =
+        let mutable total = 0.0
+
+        for i in 0 .. count - 1 do
+            total <- total + masses.[i]
+
+        total
+
     member _.TrySpawn(position: Vector3, velocity: Vector3, mass: float, material: SoilMaterial) =
         if count >= Clumps.MaxClumps || mass <= 0.0 then
             false

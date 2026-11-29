@@ -1,0 +1,18 @@
+{
+  "name": "machine.boom-lift",
+  "purpose": "The boom cylinder raises the arm and holds it against gravity.",
+  "notes": "Rigid slab, no soil. The arm starts sagged onto its motors, then the boom lever is held for 6 s. The measured joint rate is compared with the motor target the model itself commanded, so a mismatch is motor tracking error rather than a physics difference.",
+  "seed": 12345,
+  "ticks": 420,
+  "sampleEvery": 1,
+  "samples": 420,
+  "telemetryHash": "0xfdb599f701c6564d",
+  "stepMs": {"mean": 0.292409, "median": 0.247209, "p95": 0.344416, "max": 9.807708},
+  "allocBytes": {"median": 0, "max": 304},
+  "checks": [
+    {"name": "boom rises", "expected": "peak rate > 0.15 rad/s", "measured": "0.5831 rad/s", "verdict": "pass"},
+    {"name": "boom angle increases", "expected": "> +0.3 rad over 6 s", "measured": "6.935E-06 -> 1.152 rad", "verdict": "pass"},
+    {"name": "motor tracks the commanded rate", "expected": "mean within 35% of target", "measured": "0.3287 vs 0.3295 rad/s", "verdict": "pass"},
+    {"name": "implied pressure stays within relief", "expected": "<= 2.16E+07 Pa", "measured": "5.197E+06 Pa", "verdict": "pass"}
+  ]
+}

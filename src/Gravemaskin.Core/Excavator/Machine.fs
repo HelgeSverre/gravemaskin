@@ -128,6 +128,9 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
         [| -Tuning.TrackPointSpacing; 0.0f; Tuning.TrackPointSpacing |]
 
     let mutable trackSlipping = false
+    // Drive force actually applied at each contact point this tick (N), in
+    // contact order: side 0 rear/mid/front then side 1. Telemetry only.
+    let trackDriveForce = Array.zeroCreate<float32> 6
 
     // ---- per-tick state (all preallocated; the tick path allocates nothing) ----
     let laggedAxes = Array.zeroCreate<float32> Hydraulics.FunctionCount
@@ -280,6 +283,161 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
     /// Granted flow scale for a function this tick (1 = full speed): the
     /// flow-sharing observable, surfaced for tests and the HUD.
     member _.GrantedScale(functionIndex: int) = grantedScale.[functionIndex]
+
+    /// Granted flow (m³/s) after circuit sharing, for experiments.
+    member _.GrantedFlow(functionIndex: int) = grantedFlow.[functionIndex]
+
+    /// Shaped, lagged input axis (-1..1) for a function, after deadband and
+    /// the response curve: what the valve is actually doing this tick.
+    member _.DriveAxis(functionIndex: int) = laggedAxes.[functionIndex]
+
+    /// Relief pressure (Pa) of the circuit feeding a function.
+    member _.ReliefPressure(circuitIndex: int) =
+        snd rig.Spec.Circuits.[min circuitIndex (rig.Spec.Circuits.Length - 1)] * 1.0e6f
+
+    /// Cylinder joint definition by index (0 = boom, 1 = stick, 2 = bucket).
+    member _.Joint(index: int) = joints.[index]
+
+    /// Drive force applied at a track contact point this tick (N), signed
+    /// along the chassis: side 0 = left, 1 = right; point 0 = rear, 1 = mid,
+    /// 2 = front. Read-only diagnostics for the experiment harness.
+    member _.TrackDriveForce(side: int, point: int) = trackDriveForce.[side * 3 + point]
+
+    /// Joint rate (rad/s) of a link relative to its parent about local Z.
+    member _.JointRate(index: int) =
+        let parentRef = simulation.Bodies.[jointParents.[index]]
+        let childRef = simulation.Bodies.[jointChildren.[index]]
+        let axisWorld = Vector3.Transform(motorAxes.[index], parentRef.Pose.Orientation)
+        Vector3.Dot(childRef.Velocity.Angular - parentRef.Velocity.Angular, axisWorld)
+
+    /// Housing yaw rate (rad/s) about world +Y.
+    member _.SwingRate =
+        let chassisRef = simulation.Bodies.[chassis]
+        let houseRef = simulation.Bodies.[house]
+
+        Vector3.Dot(
+            houseRef.Velocity.Angular - chassisRef.Velocity.Angular,
+            Vector3.Transform(Vector3.UnitY, chassisRef.Pose.Orientation)
+        )
+
+    /// Hinge-axis direction (world) for a joint.
+    member _.JointAxis(index: int) =
+        Vector3.Transform(Vector3.UnitZ, simulation.Bodies.[jointParents.[index]].Pose.Orientation)
+
+    /// Pivot position (world) for a joint, from the child link's pose and the
+    /// local offset baked into the assembly layout.
+    member this.JointPivot(index: int) =
+        let childPose = simulation.Bodies.[jointChildren.[index]].Pose
+
+        let pivotOffset =
+            match index with
+            | 0 -> Vector3(-0.95f * scale, 0.0f, 0.0f)
+            | 1 -> Vector3(-0.55f * scale, 0.0f, 0.0f)
+            | _ -> Vector3(-0.30f * scale, 0.0f, 0.0f)
+
+        childPose.Position + Vector3.Transform(pivotOffset, childPose.Orientation)
+
+    /// Gravity moment (N·m) about a joint's hinge axis, from the links and
+    /// payload below it. Static only: no inertia, no soil, no friction. This is
+    /// the load the cylinder must hold, and it is what an implement pump sees
+    /// as load pressure (load sensing) before dynamics are added.
+    member this.GravityTorque(index: int) =
+        let axis = this.JointAxis index
+        let pivot = this.JointPivot index
+        let payload = float32 (Array.sum bucketLoad)
+
+        let mutable torque = 0.0f
+
+        let accumulate (handle: BepuPhysics.BodyHandle) (mass: float32) =
+            if mass > 0.0f then
+                let bodyPose = simulation.Bodies.[handle].Pose
+                let lever = bodyPose.Position - pivot
+                let force = Vector3(0.0f, -mass * 9.81f, 0.0f)
+                torque <- torque + Vector3.Dot(Vector3.Cross(lever, force), axis)
+
+        match index with
+        | 0 ->
+            accumulate boom massBoom
+            accumulate stick massStick
+            accumulate bucket (massBucket + payload)
+        | 1 ->
+            accumulate stick massStick
+            accumulate bucket (massBucket + payload)
+        | _ -> accumulate bucket (massBucket + payload)
+
+        torque
+
+    /// The applied state of one cylinder, derived from the pose and the
+    /// command this tick. `Pressure` is the STATIC load pressure demand
+    /// (gravity + payload torque ÷ arm ÷ area), not a simulated fluid state;
+    /// when it exceeds `CapPressure` the joint stalls. Inertia, seal friction
+    /// and hose dynamics are absent until Phase 3.
+    member this.CylinderState(index: int) : CylinderState =
+        this.CylinderState(index, Vector3.Zero, Vector3.Zero)
+
+    /// As `CylinderState`, with an external force (the FEE soil reaction, say)
+    /// applied at a world point, included in the load-pressure demand. Contact
+    /// forces from the rigid-body solver are not visible here.
+    member this.CylinderState(index: int, extraForce: Vector3, extraPoint: Vector3) : CylinderState =
+        let joint = joints.[index]
+        let angle = jointAngle jointParents.[index] jointChildren.[index] motorAxes.[index]
+        let axis = laggedAxes.[index]
+        let mutable direction = MathF.Sign axis |> float32
+
+        if (angle >= joint.MaxAngle && direction > 0.0f)
+           || (angle <= joint.MinAngle && direction < 0.0f) then
+            direction <- 0.0f
+
+        let relief = this.ReliefPressure joint.Circuit
+
+        let cap =
+            if direction = 0.0f then
+                max (Linkage.torqueCap joint angle 1.0f relief) (Linkage.torqueCap joint angle -1.0f relief)
+            else
+                Linkage.torqueCap joint angle direction relief
+
+        let arm = Linkage.momentArm joint angle
+        let extending = (direction > 0.0f) = joint.ExtendPositive
+
+        // With the lever home the holding cap is the stronger side (the
+        // piston chamber, since piston area > annulus), so the implied
+        // pressure must be referred to that same area or the derived number
+        // would exceed relief with nothing to explain it.
+        let area =
+            if direction = 0.0f || extending then
+                Linkage.pistonArea joint
+            else
+                Linkage.annulusArea joint
+
+        let force = cap / arm
+
+        let external =
+            if extraForce = Vector3.Zero then
+                0.0f
+            else
+                Vector3.Dot(
+                    Vector3.Cross(extraPoint - this.JointPivot index, extraForce),
+                    this.JointAxis index
+                )
+
+        let demand = MathF.Abs(this.GravityTorque index + external) / arm / area
+
+        { Angle = angle
+          Length =
+            MathF.Sqrt(
+                joint.Ra * joint.Ra + joint.Rb * joint.Rb
+                - 2.0f * joint.Ra * joint.Rb * MathF.Cos(angle + joint.AngleOffset)
+            )
+          MomentArm = arm
+          Axis = axis
+          Direction = direction
+          Flow = grantedFlow.[index]
+          TargetVelocity = lastVelocity.[index]
+          Cap = cap
+          PistonForce = force
+          Pressure = demand
+          CapPressure = relief
+          Extending = extending }
 
     /// Pump circuit a function draws from (clamped to the rig's pump count).
     member _.CircuitOf(functionIndex: int) = circuitOf.[functionIndex]
@@ -498,6 +656,7 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
         let forwardFlat = Vector3.Normalize(Vector3(forward.X, 0.0f, forward.Z))
         let lateral = Vector3.Cross(Vector3.UnitY, forwardFlat)
         trackSlipping <- false
+        Array.fill trackDriveForce 0 6 0.0f
 
         // On its side or roof the tracks have nothing to push against.
         if up.Y > 0.5f then
@@ -546,6 +705,7 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
                                 trackSlipping <- true
 
                             chassisRef.ApplyImpulse(forward * (force * dt), offsetWorld)
+                            trackDriveForce.[side * 3 + point] <- force
 
                             // Lateral slip damping at the same point. Capped at HALF
                             // the tractive limit: this models skid resistance, and

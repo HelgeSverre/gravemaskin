@@ -1,0 +1,15 @@
+{
+  "name": "tracks.pivot-turn",
+  "purpose": "Counter-rotating tracks yaw the machine about its own centre.",
+  "notes": "Left track forward, right track reverse, rigid slab. Checks the sign and magnitude of the resulting yaw; no turning-resistance model exists yet, so the rate is set by the lateral damping term alone.",
+  "seed": 4242,
+  "ticks": 420,
+  "sampleEvery": 1,
+  "samples": 420,
+  "telemetryHash": "0x07979644b196eed0",
+  "stepMs": {"mean": 0.079327, "median": 0.07825, "p95": 0.088917, "max": 0.173292},
+  "allocBytes": {"median": 0, "max": 0},
+  "checks": [
+    {"name": "machine yaws", "expected": "|Δyaw| > 0.3 rad", "measured": "2.501 rad", "verdict": "pass"}
+  ]
+}

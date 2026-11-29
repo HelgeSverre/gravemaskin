@@ -113,3 +113,29 @@ uninstall:
 [group('tools')]
 preview machine="tb216" dir=".build/preview": _sdk
     {{ dotnet }} run --project {{ client }} -- --preview {{ dir }} --machine {{ machine }}
+
+# Run the headless physics experiments (docs/physics-fidelity.md Phases 0-1).
+# Writes CSV, SVG figures, summaries and a manifest under experiments/out.
+[group('tools')]
+experiments *args: _sdk
+    {{ dotnet }} run --project tools/Gravemaskin.Experiments -c Release -- --out experiments/out {{args}}
+
+# Re-run every scenario and publish the curated baseline into docs/.
+[group('tools')]
+[unix]
+baseline: _sdk
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export GIT_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unversioned)
+    PATH="$PWD/.dotnet:$PATH" dotnet run --project tools/Gravemaskin.Experiments -c Release -- --out experiments/out
+    out=docs/physics-baseline
+    rm -rf "$out"
+    mkdir -p "$out"
+    # Figures + summaries for every scenario, and the full analytic sweeps.
+    # Per-tick samples.csv stay in experiments/out: large, and reproducible.
+    rsync -a --exclude='determinism-*' --include='*/' --include='*.svg' \
+        --include='summary.json' --include='manifest.json' --exclude='*' experiments/out/ "$out"/
+    rsync -a --include='*/' --include='*.csv' --include='*.svg' --exclude='*' experiments/out/analytic/ "$out"/analytic/
+    cp docs/physics-baseline-README.md "$out/README.md"
+    printf '\nGenerated from commit `%s` on %s by `just baseline`.\n' "$GIT_COMMIT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$out/README.md"
+    echo "Baseline published to $out"

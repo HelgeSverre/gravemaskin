@@ -1,0 +1,16 @@
+{
+  "name": "tracks.drawbar",
+  "purpose": "Track drive accelerates the machine and settles at the commanded speed.",
+  "notes": "Rigid slab: contact friction and the drive servo are the only longitudinal forces. Both levers full forward. The command is a velocity servo with a force cap of TrackMaxForce per side, so steady state should sit at the commanded speed with total drive force ≈ 0.",
+  "seed": 4242,
+  "ticks": 360,
+  "sampleEvery": 1,
+  "samples": 360,
+  "telemetryHash": "0xf6a519b1e5471a59",
+  "stepMs": {"mean": 0.077134, "median": 0.076041, "p95": 0.088042, "max": 0.129167},
+  "allocBytes": {"median": 0, "max": 0},
+  "checks": [
+    {"name": "machine reaches commanded speed", "expected": "within 10%", "measured": "1.089 vs 1.166 m/s", "verdict": "pass"},
+    {"name": "drive force respects the per-point cap", "expected": "<= 2333 N", "measured": "2333 N", "verdict": "pass"}
+  ]
+}

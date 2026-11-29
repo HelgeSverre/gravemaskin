@@ -1,0 +1,16 @@
+{
+  "name": "hydraulics.single-function",
+  "purpose": "One function alone on a circuit receives the full pump flow.",
+  "notes": "Bucket curl only, no load. Checks that the flow-sharing grant is 1.0 and that the commanded angular rate equals Q/A/arm at the measured pose.",
+  "seed": 12345,
+  "ticks": 300,
+  "sampleEvery": 1,
+  "samples": 300,
+  "telemetryHash": "0xb8ad9b25dd7c48d3",
+  "stepMs": {"mean": 0.302209, "median": 0.243333, "p95": 0.348875, "max": 10.410542},
+  "allocBytes": {"median": 0, "max": 304},
+  "checks": [
+    {"name": "full flow granted", "expected": "scale = 1", "measured": "1", "verdict": "pass"},
+    {"name": "joint tracks commanded rate", "expected": "within 35%", "measured": "-0.7127 vs -0.7128 rad/s", "verdict": "pass"}
+  ]
+}

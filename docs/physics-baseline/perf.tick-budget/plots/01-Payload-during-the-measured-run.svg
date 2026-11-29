@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540" font-family="-apple-system, Helvetica, Arial, sans-serif">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="78" y="28" font-size="17" font-weight="600" fill="#111">Payload during the measured run</text>
+<text x="78" y="518" font-size="13" fill="#333">t</text>
+<text x="18" y="265" font-size="13" fill="#333" transform="rotate(-90 18 265)" text-anchor="middle">kg</text>
+<rect x="78" y="52" width="860" height="426" fill="none" stroke="#bbb" stroke-width="1"/>
+<line x1="78" y1="455.17857142857144" x2="938" y2="455.17857142857144" stroke="#eee" stroke-width="1"/>
+<text x="70" y="459.17857142857144" text-anchor="end" font-size="11" fill="#555">-0</text>
+<line x1="78" y1="400.84183673469386" x2="938" y2="400.84183673469386" stroke="#eee" stroke-width="1"/>
+<text x="70" y="404.84183673469386" text-anchor="end" font-size="11" fill="#555">10</text>
+<line x1="78" y1="346.5051020408163" x2="938" y2="346.5051020408163" stroke="#eee" stroke-width="1"/>
+<text x="70" y="350.5051020408163" text-anchor="end" font-size="11" fill="#555">20</text>
+<line x1="78" y1="292.1683673469388" x2="938" y2="292.1683673469388" stroke="#eee" stroke-width="1"/>
+<text x="70" y="296.1683673469388" text-anchor="end" font-size="11" fill="#555">30</text>
+<line x1="78" y1="237.8316326530612" x2="938" y2="237.8316326530612" stroke="#eee" stroke-width="1"/>
+<text x="70" y="241.8316326530612" text-anchor="end" font-size="11" fill="#555">40</text>
+<line x1="78" y1="183.49489795918367" x2="938" y2="183.49489795918367" stroke="#eee" stroke-width="1"/>
+<text x="70" y="187.49489795918367" text-anchor="end" font-size="11" fill="#555">50</text>
+<line x1="78" y1="129.15816326530614" x2="938" y2="129.15816326530614" stroke="#eee" stroke-width="1"/>
+<text x="70" y="133.15816326530614" text-anchor="end" font-size="11" fill="#555">60</text>
+<line x1="78" y1="74.82142857142861" x2="938" y2="74.82142857142861" stroke="#eee" stroke-width="1"/>
+<text x="70" y="78.82142857142861" text-anchor="end" font-size="11" fill="#555">70</text>
+<line x1="162.70784641068448" y1="52" x2="162.70784641068448" y2="478" stroke="#f2f2f2" stroke-width="1"/>
+<text x="162.70784641068448" y="496" text-anchor="middle" font-size="11" fill="#555">1</text>
+<line x1="248.85141903171953" y1="52" x2="248.85141903171953" y2="478" stroke="#f2f2f2" stroke-width="1"/>
+<text x="248.85141903171953" y="496" text-anchor="middle" font-size="11" fill="#555">2</text>
+<line x1="334.9949916527546" y1="52" x2="334.9949916527546" y2="478" stroke="#f2f2f2" stroke-width="1"/>
+<text x="334.9949916527546" y="496" text-anchor="middle" font-size="11" fill="#555">3</text>
+<line x1="421.13856427378965" y1="52" x2="421.13856427378965" y2="478" stroke="#f2f2f2" stroke-width="1"/>
+<text x="421.13856427378965" y="496" text-anchor="middle" font-size="11" fill="#555">4</text>
+<line x1="507.28213689482476" y1="52" x2="507.28213689482476" y2="478" stroke="#f2f2f2" stroke-width="1"/>
+<text x="507.28213689482476" y="496" text-anchor="middle" font-size="11" fill="#555">5</text>
+<line x1="593.4257095158598" y1="52" x2="593.4257095158598" y2="478" stroke="#f2f2f2" stroke-width="1"/>
+<text x="593.4257095158598" y="496" text-anchor="middle" font-size="11" fill="#555">6</text>
+<line x1="679.5692821368949" y1="52" x2="679.5692821368949" y2="478" stroke="#f2f2f2" stroke-width="1"/>
+<text x="679.5692821368949" y="496" text-anchor="middle" font-size="11" fill="#555">7</text>
+<line x1="765.7128547579299" y1="52" x2="765.7128547579299" y2="478" stroke="#f2f2f2" stroke-width="1"/>
+<text x="765.7128547579299" y="496" text-anchor="middle" font-size="11" fill="#555">8</text>
+<line x1="851.8564273789649" y1="52" x2="851.8564273789649" y2="478" stroke="#f2f2f2" stroke-width="1"/>
+<text x="851.8564273789649" y="496" text-anchor="middle" font-size="11" fill="#555">9</text>
+<line x1="938" y1="52" x2="938" y2="478" stroke="#f2f2f2" stroke-width="1"/>
+<text x="938" y="496" text-anchor="middle" font-size="11" fill="#555">10</text>
+<path d="M 78.00 455.18 L 92.36 455.18 L 106.71 455.18 L 121.07 455.18 L 135.43 455.18 L 149.79 455.18 L 164.14 455.18 L 178.50 448.66 L 192.86 396.49 L 207.22 344.33 L 221.57 305.34 L 235.93 318.38 L 250.29 337.94 L 264.64 377.06 L 279.00 390.10 L 293.36 364.02 L 307.72 298.82 L 322.07 233.61 L 336.43 194.49 L 350.79 168.41 L 365.15 142.33 L 379.50 155.37 L 393.86 161.89 L 408.22 135.81 L 422.57 96.68 L 436.93 96.68 L 451.29 74.82 L 465.65 96.99 L 480.00 103.21 L 494.36 74.82 L 508.72 74.82 L 523.08 74.82 L 537.43 74.82 L 551.79 74.82 L 566.15 74.82 L 580.50 74.82 L 594.86 74.82 L 609.22 74.82 L 623.58 74.82 L 637.93 74.82 L 652.29 74.82 L 666.65 74.82 L 681.01 74.82 L 695.36 74.82 L 709.72 74.82 L 724.08 74.82 L 738.43 74.82 L 752.79 74.82 L 767.15 74.82 L 781.51 74.82 L 795.86 74.82 L 810.22 74.82 L 824.58 74.82 L 838.93 74.82 L 853.29 74.82 L 867.65 74.82 L 882.01 74.82 L 896.36 74.82 L 910.72 74.82 L 925.08 74.82 L 938.00 74.82" fill="none" stroke="#1a6bb5" stroke-width="1.8" stroke-linejoin="round"/>
+<rect x="788" y="12" width="10" height="3" fill="#1a6bb5"/>
+<text x="803" y="16" font-size="11" fill="#333">payload_kg</text>
+</svg>

@@ -72,3 +72,17 @@ brush; F5/F9 save and load; `--machine 320` brings the big iron; `--demo` runs a
 Developer things live in [`SPEC.md`](SPEC.md) (the phased plan) and
 [`docs/research/`](docs/research/) (the engineering research behind the soil
 and hydraulics models). `just --list` shows the build commands.
+
+## Physical fidelity
+
+The physics is measured, not vibed. `just experiments` runs a headless
+scenario suite (hydraulic flow sharing, lifting capacity, digging resistance,
+track traction, mass conservation, determinism, per-tick cost) and writes CSV,
+SVG figures and a manifest to `experiments/out`. `just baseline` publishes the
+curated snapshot into [`docs/physics-baseline/`](docs/physics-baseline/).
+
+[`docs/physics-fidelity.md`](docs/physics-fidelity.md) is the audit behind it:
+what each subsystem actually models, every equation and constant with its
+provenance, where force/mass/energy is created or lost, and the phased plan —
+with acceptance tests — for making the machine–soil coupling real.
+

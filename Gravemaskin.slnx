@@ -3,6 +3,9 @@
     <Project Path="src/Gravemaskin.Core/Gravemaskin.Core.fsproj" />
     <Project Path="src/Gravemaskin/Gravemaskin.fsproj" />
   </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Gravemaskin.Experiments/Gravemaskin.Experiments.fsproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Gravemaskin.Tests/Gravemaskin.Tests.fsproj" />
   </Folder>

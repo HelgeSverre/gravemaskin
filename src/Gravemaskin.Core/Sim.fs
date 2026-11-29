@@ -1,5 +1,6 @@
 namespace Gravemaskin
 
+open System
 open System.Numerics
 
 /// The mutable world (bloom precedent). The house invariant is headless
@@ -54,6 +55,9 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
     // Where the spill is thrown (blade motion) and how wide (lip half-span).
     let mutable spillVelocity = Vector3.Zero
     let mutable spillSpread = Vector3.Zero
+    // Dig observables for the experiment harness (no effect on behaviour).
+    let mutable lastCutDepth = 0.0f
+    let mutable lastSoilSample = struct (0uy, 0uy, 0uy)
     // Scenery: trees are static trunks; the shell draws them at ground level.
     let treePositions = ResizeArray<Vector3>(96)
     let treeHeights = ResizeArray<float32>(96)
@@ -270,6 +274,7 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
             let loadScale = capacity / Tuning.BucketCapacityKg
             let pieceMass = Tuning.SpillClumpKg * float (scale * scale)
             let cutting = depth > 0.02f && speed > Tuning.CutMinSpeed
+            lastCutDepth <- if cutting then depth else 0.0f
 
             if cutting then
                 // The soil being sheared: sampled in the bench, not in the
@@ -280,6 +285,7 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
                     Soil.sampleBelow state bench.X edge.Y bench.Z
 
                 let props = Tuning.soil (Volume.materialOfByte matByte)
+                lastSoilSample <- struct (matByte, compByte, moistByte)
 
                 // Swept cut across the lip's width.
                 Array.fill carveScratch 0 MaterialCount 0.0
@@ -727,6 +733,186 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
                        site.PitMinZ; site.PitMaxX; site.PitMaxZ; site.PitDepth; site.CabinX; site.CabinZ |] do
                     writer.Write value
             | ValueNone -> writer.Write false
+
+    /// Fill a Headless measurement snapshot for the experiment harness.
+    /// Read-only: nothing here changes the simulation, and no allocation
+    /// happens on the tick path (the sample object is caller-owned/reused).
+    member this.CaptureTelemetry(sample: TelemetrySample) =
+        sample.Tick <- tick
+        sample.Time <- float tick / float Tuning.TickRate
+        sample.BodyCount <- float32 physics.AllBodyCount
+        sample.ClumpCount <- float32 clumps.Count
+
+        match machine with
+        | Some m ->
+            let rig = m.Rig
+            let massChassis, massHouse, massBoom, massStick, massBucket = rig.Masses
+
+            sample.BoomAngle <- m.BoomAngle
+            sample.StickAngle <- m.StickAngle
+            sample.BucketAngle <- m.BucketAngle
+            sample.SwingAngle <- m.SwingAngle
+            sample.BoomRate <- m.JointRate 0
+            sample.StickRate <- m.JointRate 1
+            sample.BucketRate <- m.JointRate 2
+            sample.SwingRate <- m.SwingRate
+
+            // Load-pressure demand includes the FEE soil reaction, which is
+            // the dominant digging load; BEPU contact forces are not visible
+            // to the machine model and are therefore absent.
+            let boom = m.CylinderState(0, feeForce, m.BucketTipPosition)
+            let stick = m.CylinderState(1, feeForce, m.BucketTipPosition)
+            let bucket = m.CylinderState(2, feeForce, m.BucketTipPosition)
+
+            sample.BoomLength <- boom.Length
+            sample.StickLength <- stick.Length
+            sample.BucketLength <- bucket.Length
+            sample.BoomArm <- boom.MomentArm
+            sample.StickArm <- stick.MomentArm
+            sample.BucketArm <- bucket.MomentArm
+            sample.BoomForceCap <- boom.PistonForce
+            sample.StickForceCap <- stick.PistonForce
+            sample.BucketForceCap <- bucket.PistonForce
+            sample.BoomPressure <- boom.Pressure
+            sample.StickPressure <- stick.Pressure
+            sample.BucketPressure <- bucket.Pressure
+            sample.BoomTargetRate <- boom.TargetVelocity
+            sample.StickTargetRate <- stick.TargetVelocity
+            sample.BucketTargetRate <- bucket.TargetVelocity
+
+            sample.FlowBoom <- boom.Flow
+            sample.FlowStick <- stick.Flow
+            sample.FlowBucket <- bucket.Flow
+            sample.FlowSwing <- m.GrantedFlow Hydraulics.Swing
+            sample.FlowTrackL <- m.GrantedFlow Hydraulics.TrackL
+            sample.FlowTrackR <- m.GrantedFlow Hydraulics.TrackR
+            sample.ScaleBoom <- m.GrantedScale Hydraulics.Boom
+            sample.ScaleStick <- m.GrantedScale Hydraulics.Stick
+            sample.ScaleBucket <- m.GrantedScale Hydraulics.Bucket
+            sample.ScaleSwing <- m.GrantedScale Hydraulics.Swing
+
+            // Σ p·Q over the implement cylinders. Swing and travel have no
+            // pressure model, so they are deliberately excluded.
+            sample.HydraulicPower <-
+                boom.Pressure * boom.Flow
+                + stick.Pressure * stick.Flow
+                + bucket.Pressure * bucket.Flow
+
+            sample.TotalFlow <- boom.Flow + stick.Flow + bucket.Flow + m.GrantedFlow Hydraulics.Swing
+
+            let edge = m.BucketTipPosition
+            let edgeVelocity = m.CuttingEdgeVelocity
+            sample.TipX <- edge.X
+            sample.TipY <- edge.Y
+            sample.TipZ <- edge.Z
+            sample.TipSpeed <- edgeVelocity.Length()
+            sample.MouthUp <- m.MouthDirection.Y
+            sample.Retention <- m.Retention
+
+            sample.CutDepth <- lastCutDepth
+            sample.CutResistance <- feeForce.Length()
+            let struct (matByte, compByte, moistByte) = lastSoilSample
+            sample.SoilMaterial <- float32 matByte
+            sample.SoilCompaction <- float32 compByte
+            sample.SoilMoisture <- float32 moistByte
+            sample.PayloadKg <- float32 m.BucketLoadKg
+            sample.PayloadCapacityKg <- float32 rig.BucketCapacityKg
+            sample.AirborneKg <- float32 clumps.TotalMass
+            sample.SpillPendingKg <- float32 (Array.sum spillPending)
+            sample.SurfaceAtTip <- surfaceHeight edge.X edge.Z
+
+            // ---- pose, tracks, stability --------------------------------
+            let chassisRef = physics.Simulation.Bodies.[m.Chassis]
+            let pose = chassisRef.Pose
+            let forward = Vector3.Transform(Vector3.UnitX, pose.Orientation)
+            let forwardFlat = Vector3.Normalize(Vector3(forward.X, 0.0f, forward.Z))
+            let lateral = Vector3.Cross(Vector3.UnitY, forwardFlat)
+
+            sample.ChassisX <- pose.Position.X
+            sample.ChassisY <- pose.Position.Y
+            sample.ChassisZ <- pose.Position.Z
+            sample.ChassisTilt <- m.ChassisTilt
+            sample.ChassisSpeed <- chassisRef.Velocity.Linear.Length()
+            sample.Yaw <- m.Yaw
+
+            for point in 0..2 do
+                let left = m.TrackContactPointAt(0, point)
+                let right = m.TrackContactPointAt(1, point)
+                // Positive = the measured point is below the soil surface.
+                let sinkLeft = surfaceHeight left.X left.Z - left.Y
+                let sinkRight = surfaceHeight right.X right.Z - right.Y
+
+                match point with
+                | 0 ->
+                    sample.SinkLeftRear <- sinkLeft
+                    sample.SinkRightRear <- sinkRight
+                    sample.DriveLeftRear <- m.TrackDriveForce(0, 0)
+                    sample.DriveRightRear <- m.TrackDriveForce(1, 0)
+                | 1 ->
+                    sample.SinkLeftMid <- sinkLeft
+                    sample.SinkRightMid <- sinkRight
+                    sample.DriveLeftMid <- m.TrackDriveForce(0, 1)
+                    sample.DriveRightMid <- m.TrackDriveForce(1, 1)
+                | _ ->
+                    sample.SinkLeftFront <- sinkLeft
+                    sample.SinkRightFront <- sinkRight
+                    sample.DriveLeftFront <- m.TrackDriveForce(0, 2)
+                    sample.DriveRightFront <- m.TrackDriveForce(1, 2)
+
+            let chassisSpeed = Vector3.Dot(chassisRef.Velocity.Linear, forwardFlat)
+
+            let leftTarget =
+                m.DriveAxis Hydraulics.TrackL * rig.TrackMaxSpeed * m.GrantedScale Hydraulics.TrackL
+
+            let rightTarget =
+                m.DriveAxis Hydraulics.TrackR * rig.TrackMaxSpeed * m.GrantedScale Hydraulics.TrackR
+
+            let target = 0.5f * (leftTarget + rightTarget)
+            sample.TrackSpeed <- chassisSpeed
+            sample.TrackTarget <- target
+
+            sample.SlipRatio <-
+                if MathF.Abs target > 0.05f then
+                    (target - chassisSpeed) / MathF.Abs target
+                else
+                    0.0f
+
+            sample.TrackSlipping <- if m.TrackSlipping then 1.0f else 0.0f
+
+            // Static-equilibrium track load: machine weight split by the
+            // lateral centre-of-mass offset over the contact gauge. An
+            // ESTIMATE — it ignores dynamic transfer, and the real support is
+            // the chassis contact response, not this number.
+            let machineMass =
+                massChassis + massHouse + massBoom + massStick + massBucket + float32 m.BucketLoadKg
+
+            let mutable com = Vector3.Zero
+
+            let addPart (handle: BepuPhysics.BodyHandle) (mass: float32) =
+                com <- com + physics.Simulation.Bodies.[handle].Pose.Position * mass
+
+            addPart m.Chassis massChassis
+            addPart m.House massHouse
+            addPart m.Boom massBoom
+            addPart m.Stick massStick
+            addPart m.Bucket (massBucket + float32 m.BucketLoadKg)
+            com <- com / machineMass
+
+            let gauge = 2.0f * 0.55f * rig.Scale
+            let offset = Math.Clamp(Vector3.Dot(com - pose.Position, lateral) / gauge, -0.45f, 0.45f)
+            let weight = machineMass * 9.81f
+            // Loads sum to the machine weight by construction.
+            sample.TrackLoadLeft <- weight * (0.5f - offset)
+            sample.TrackLoadRight <- weight * (0.5f + offset)
+            sample.TrackLoadEstimate <- 0.5f * weight
+
+            sample.StallActive <- if m.StallActive then 1.0f else 0.0f
+            sample.TipWarning <- if m.ChassisTilt > 0.38f then 1.0f else 0.0f
+        | _ -> ()
+
+        match soilState with
+        | None -> ()
+        | Some state -> sample.LedgerKg <- float32 (Array.sum state.Ledger)
 
     member this.Step(input: InputFrame) : RenderState =
         events.Clear()

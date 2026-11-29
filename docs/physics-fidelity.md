@@ -1,0 +1,611 @@
+# Physical simulation fidelity — audit and plan
+
+Status: **Phase 0 (audit) and Phase 1 (measurement harness) complete.**
+No simulation behaviour was changed to produce this document. Everything below
+is either read out of the code, or measured with the harness that now ships in
+`tools/Gravemaskin.Experiments`.
+
+Reproduce the numbers:
+
+```sh
+just experiments        # every scenario → experiments/out (CSV, SVG, JSON)
+just experiments -- --only soil.dig-cycle --no-determinism
+just baseline           # re-run all of it and publish docs/physics-baseline/
+```
+
+---
+
+## 0. Evidence policy
+
+The machine already looks convincing. This document is about whether it is
+*right*, and it is careful about the difference. Every number that follows is
+labelled with one of:
+
+| Code | Meaning |
+| ---- | ------- |
+| **S** | Manufacturer spec sheet / workshop manual |
+| **L** | Published literature (equation, table or stated method) |
+| **A** | Analytical: exact for the model as written, or a closed form |
+| **E** | Estimated parameter — an assumption is stated |
+| **G** | Gameplay-tuned constant with no physical derivation |
+
+Nothing here is a measured soil property. No excavator was instrumented. Where
+a published measurement would be required, the text says so instead of
+inventing one. The reference cutting-force model used in the figures is a
+*comparison model*, not calibration data, and it has its own assumptions —
+see §4.4 and §8.
+
+---
+
+## 1. Measured baseline
+
+Machine: **U17 rig** (1 730 kg, three circuits 2 × 17.3 L/min @ 21.6 MPa +
+10.4 L/min @ 18.6 MPa, 0.07 m³ bucket). Simulation: fixed 60 Hz, BEPU2 with 4
+substeps and 8 velocity iterations, 4 pinned threads. Host: Apple Silicon,
+.NET 10, Release.
+
+### 1.1 Interaction and hydraulics
+
+| Observable | Measured | Reference | Verdict |
+| --- | --- | --- | --- |
+| Boom joint rate under full lever, unloaded | 0.3287 rad/s | commanded 0.3295 rad/s (Q/A/arm) | **0.2 % tracking error (A)** |
+| Flow sharing, 2 functions on one circuit | 0.500 / 0.500 | 0.5 by the allocation rule (A) | exact |
+| Flow sharing, 1 function alone | 1.000 | 1.0 | exact |
+| Shared circuit flow | 2.883 × 10⁻⁴ m³/s | supply 2.883 × 10⁻⁴ m³/s | at the limit, not over |
+| Static lift capacity at the measured pose | **5.8 kN** (≈ 590 kg) | no published figure for this reach | baseline only |
+| Peak implement power while digging clay | **7.5 kW** | engine 11.2 kW (**S**); hydraulic ceiling ≈ 16 kW | power is *never* the constraint |
+| Peak static load pressure, topsoil dig | 12.5 MPa | relief 21.6 MPa (**S**) | 58 % of relief |
+| Peak static load pressure, clay dig | **26.6 MPa** (stick) | relief 21.6 MPa | demand exceeds relief (stall) |
+| Ticks with demand > relief, clay dig | 5 / 451 (peak 26.6 MPa) | relief 21.6 MPa | near-stationary only |
+| Ticks with demand > relief, topsoil dig | 0 / 451 | — | never near stall |
+
+### 1.2 Soil
+
+| Observable | Topsoil | Clay |
+| --- | --- | --- |
+| Peak FEE resistance | 4 497 N | 10 992 N |
+| Peak cutting depth reached | 0.332 m | **0.543 m** |
+| Payload after the stroke | 43.9 / 70 kg | 43.4 / 70 kg |
+| Lowest column in probe region | 2.00 → 1.438 m | 2.00 → 1.453 m |
+| Mass conservation error | 3.8 × 10⁻¹¹ | 7.0 × 10⁻¹¹ |
+| Bucket emptied on dump | 0.000 kg left | (not run) |
+
+Clay resists 2.4× harder than topsoil and the bucket cuts **1.6× deeper**.
+That is not a soil property: it is D2 in §4.1.
+
+### 1.3 Tracks
+
+| Observable | Measured | Reference |
+| --- | --- | --- |
+| Steady chassis speed, both levers full | 1.089 m/s | commanded 1.166 m/s (6.6 % low) |
+| Drive force per contact point | 2 333 N | cap `TrackMaxForce/3` = 2 333 N |
+| Pivot turn, 7 s | 2.501 rad yaw | no reference |
+| Nominal ground pressure, U17 | 25.5 kPa (**S**) | implied contact area 0.666 m² |
+| Nominal ground pressure, Cat 320 | 40 kPa (**S**) | implied 5.32 m² vs 2 × 4.45 m × 0.60 m = **5.34 m²** (**S**) |
+
+The Cat 320 cross-check (0.4 % difference between the spec-sheet ground
+pressure and the published track length × shoe width) is the only piece of
+reference data in this audit that validates a *published* number against
+independent published geometry. It says the spec table is self-consistent; it
+says nothing about the simulator.
+
+### 1.4 Cost and determinism
+
+| Scenario | median | p95 | max | median alloc |
+| --- | --- | --- | --- | --- |
+| Sandbox terrain (256 × 48 × 256), digging | 0.64 ms | 0.78 ms | 1.57 ms | **0 B** |
+| Small soil bed (64 × 32 × 64), digging | 0.25 ms | 3.21 ms | 8.94 ms | **0 B** |
+| Rigid slab, machine only | 0.25 ms | 0.28 ms | 9.80 ms | **0 B** |
+
+The p95 spikes on soil worlds are terrain collision-mesh rebuilds: `World`
+allows **one 2048-triangle tile rebuild per tick** (`MeshSwapBudget`). A single
+tile is ~0.5–3 ms in Release. That is the existing budget, and it dominates the
+tail — not the physics.
+
+Determinism: the dig cycle run twice produces the same telemetry hash
+(`0xf3cf82aa14afd3ae`) over all 81 recorded columns, sampled every second tick.
+Same binary, same platform, same thread count.
+
+---
+
+## 2. What the simulation is
+
+Five dynamic bodies (chassis, house, boom, stick, bucket) joined by hinges.
+Nothing is animated. Each tick:
+
+```
+input axis  →  deadband → x^1.7 → 100 ms valve lag        (Hydraulics.fs)
+            →  circuit flow sharing (demand vs supply)    (Hydraulics.allocate)
+            →  per joint: ω_target = Q/(A·arm),           (Linkage.angularVelocity)
+                          τ_max    = p_relief·A·arm       (Linkage.torqueCap)
+            →  BEPU AngularAxisMotor (velocity servo + torque cap)
+            →  rigid-body solve (4 substeps)
+DigTick:    edge sweep → carve bowl → payload / packets    (Sim.DigTick, Carve.bowl)
+            →  FEE resistance impulse at the cutting edge (Fee.resistanceAt)
+            →  pour by mouth tilt                         (Machine.Retention/PourTick)
+Settle:     per-column repose / cohesive wedge CA         (Settle.tick)
+Contacts:   chassis box vs terrain mesh, μ = 0.45 for machine parts (Bepu.fs)
+```
+
+The ordering matters and is a finding in itself: **removal happens before
+resistance.** `Sim.DigTick` carves the bowl, absorbs payload and spawns spoil
+first, then computes the FEE force and applies it. The machine's ability to cut
+is therefore decided by geometry and kinematics, and the force only decides how
+fast the arm moves afterwards.
+
+### 2.1 Where forces enter the rigid-body system
+
+| Path | Where | Notes |
+| --- | --- | --- |
+| Cylinder torque | `Machine.Step` → `Bepu.retuneAngularMotor` | hard cap every tick |
+| Swing torque | same, `rig.SwingTorque` | constant cap, no relief pressure |
+| Track drive | `Machine.Step`, 3 impulse points/side | velocity servo, constant force cap |
+| Track lateral damping | same | half the tractive cap |
+| Soil cutting | `bucketRef.ApplyImpulse(feeForce·dt, edge)` | smoothed at 0.25/tick |
+| Soil contact | BEPU narrow phase, terrain mesh | normal + friction, μ = 0.45 |
+| Payload weight | bucket body inertia, refreshed every 4 kg | not a force |
+
+---
+
+## 3. Current models, as written
+
+### 3.1 Hydraulics — quasistatic flow budget (`Excavator/Hydraulics.fs`)
+
+```
+demand_i = |axis_i| · Q_max_i            per circuit
+scale    = min(1, supply / Σ demand)
+Q_i      = |axis_i| · Q_max_i · scale
+ω_target = Q_i / A_i / arm_i(θ)
+τ_max    = p_relief · A_i · arm_i(θ)
+```
+
+There is **no pressure state, no compressibility, no relief flow, no leakage,
+no oil volume, no pump power limit and no cylinder friction**. Pressure is not
+an integrated quantity; §1.1's "load pressure" is a static demand computed for
+telemetry (`Machine.GravityTorque` + FEE torque, divided by arm and area). It
+is a *one-way diagnostic*: nothing in the simulation reads it.
+
+Consequences that are visible in measurements:
+
+- The motor is an ideal velocity source up to a torque cap. A blocked actuator
+  goes to zero velocity instantly and then simply holds; it cannot build
+  pressure, cannot oscillate, cannot store energy. The "relief valve squeal" is
+  a diagnostic flag (`Machine.StallActive`), not a hydraulic event.
+- Pump power is never checked. `HydraulicPower` peaks at 7.5 kW against an
+  11.2 kW engine and a ~16 kW hydraulic ceiling. **A player can never run out of
+  power, only out of flow.** The corner-power behaviour the research digest
+  recommends (`P·Q ≤ P_engine`) does not exist.
+- Holding uses `max(extend cap, retract cap)` — a check-valve assumption that is
+  stated in the code and is defensible, but it is not modelled as two chambers.
+
+### 3.2 Linkage (`Excavator/Linkage.fs`)
+
+Triangle geometry, exact: cylinder length by the law of cosines, moment arm
+`Ra·Rb·sin(θ_cyl)/L`, piston/annulus areas from bore and rod. Velocity from
+flow and the torque cap from relief pressure are algebraically exact for the
+model. `ω_target = Q/(A·arm)` tracked to 0.2 % (§1.1), so the *implementation*
+of this layer is sound.
+
+One defect, described in §4.1: the moment arm is clamped at 0.03 m **in both
+the velocity and the force path**.
+
+### 3.3 Soil cutting — FEE (`Excavator/Fee.fs`)
+
+```
+F/w = ½·γ·d²·N_γ + c·d·N_c ,   N_γ = 6.0 (G),  N_c = 5.0 (G)
+```
+
+with `γ = ρ_bank·g`, `c = Moisture.effectiveCohesion`, `d` clamped to
+`CutMaxDepth`, and a compaction multiplier `0.5 + 0.5·comp/255` (**G**).
+Surcharge is `× (1 + 0.5·fill)` (**G**). The force is applied at the cutting
+edge along `−v̂`, low-passed by `FeeSmoothing = 0.25` per tick (≈ 55 ms time
+constant at 60 Hz), and only while `depth > 0.02 m && |v| > 0.12 m/s`.
+
+Depth is measured against the *bench ahead* of the edge:
+`d = max(surface(edge), surface(edge + 0.3·scale·v̂)) − edge.Y` (**E**: the
+0.3 m probe distance is arbitrary). Blade width is the full lip
+(`Tuning.CutWidth · scale`) regardless of how much of the lip is engaged.
+
+### 3.4 Removal and filling (`Soil/Carve.fs`, `Sim.DigTick`)
+
+The lip is carved as a swept bowl: each column under a sphere of radius
+`CutRadius` is lowered to the sphere's underside, in occupancy units, so the
+cut is proportional to the sweep rather than cell-quantised. Carved mass is
+exact (difference of cell scan masses) and lands in the ledger-neutral
+carve/payload/spill pipeline.
+
+Capture into the payload is gated twice: the mouth must lead the motion
+(`dot(v, mouthNormal) > 0.15·|v|`, **G**) and the fill rate is capped at
+1.2 kg/tick × capacity scale (**G**). Retention is a linear function of the
+mouth normal's world Y between −0.20 and +0.30 (**G**); pour rate is
+`DumpRatePerTick · (0.3 + 0.7·(1 − retention))` (**G**).
+
+### 3.5 Tracks (`Machine.Step`, track block)
+
+Three contact points per side, at ±0.6 m × scale and ±0.55 m × scale. Each point
+gets a proportional servo `F = clamp((v_target − v_point)·k/3, ±F_max/3)` along
+the chassis heading, plus lateral damping at half the cap. `v_target` is the
+lagged axis × `TrackMaxSpeed` × granted scale. Ground contact is the chassis
+box against the terrain mesh with μ = 0.45 (**G**).
+
+There is **no normal-load coupling**: the force cap is a constant, not μN. There
+is no sinkage, no slip-dependent traction, no shear-displacement state and no
+turning resistance. `sink_l_*` in the telemetry is *geometric penetration of
+the contact point below the soil surface*, which on a rigid mesh is normally
+zero or negative; it is not Bekker sinkage.
+
+### 3.6 Soil failure and repose (`Soil/Settle.fs`)
+
+Loose soil relaxes each column against eight neighbours toward
+`tan φ` plus a cohesion bonus `min(0.05·c, 0.35)` (**G**). Cohesive bank fails
+when a column stands more than `h_crit = 4c/γ` above a neighbour, and the wedge
+is a fixed `WedgeUnits = 510` occupancy units (**G**) thrown to the low side as
+packets.
+
+`h_crit` matches the classical Taylor estimate exactly (`4c/γ`: 0.61 m
+topsoil, 1.87 m wet sand, 1.12 m clay, 1.96 m grass). The **repose slope does
+not**: §4.4.
+
+### 3.7 Mass ledger
+
+One `f64` per material. Every path either moves mass between representations
+(terrain occupancy, in-flight packets, bucket payload, blade spill, unbanked
+residual) or is ledger-neutral by construction. Measured end-to-end error after
+a full dig–lift–swing–dump cycle: **3.9 × 10⁻¹¹ relative**. This is the part of
+the system that should not be touched except additively.
+
+---
+
+## 4. Findings
+
+### 4.1 Confirmed defects (implementation, not modelling choices)
+
+**D1 — The moment-arm clamp leaks force.** `Linkage.momentArm` returns
+`max(arm, 0.03 m)`. It is used by `angularVelocity` (where a floor is a
+legitimate numerical guard against dividing the velocity target by zero) and by
+`torqueCap` (where it is not). Near a stroke end, where the true arm is a few
+millimetres, the cap is inflated by up to 6×, so a cylinder can push harder
+than pressure × area × geometry permits. Separating a numerical safeguard for
+the velocity target from the physical force computation is exactly the
+distinction that matters here.
+*Fix belongs to Phase 3 but is independent and small.*
+
+**D2 — Removal is not force-gated.** `Sim.DigTick` carves whenever the edge is
+below the bench and moving, before any force is computed. The measured
+consequence is in §1.2: the bucket cuts **0.54 m deep in clay** — deeper than in
+topsoil — and the stroke completes even though the stick cylinder's static
+demand exceeds relief during it (5 of 451 samples, peak 26.6 MPa). The machine
+digs soil it cannot cut; the FEE force only decelerates the arm afterwards.
+This is the single largest fidelity gap: everything else (rake, adhesion,
+N-factors, slicing) is a correction on top of a removal rule that should not
+exist.
+
+**D3 — Full blade width is assumed for every cut.** `Fee.resistance` and the
+bowl cut use `m.CutWidth` regardless of engagement. A corner cut, a partially
+submerged lip, or a bucket entering at an angle all behave like a full-width
+square cut.
+
+**D4 — Resistance is double-counted against contacts at the face.** The bucket
+shell is a BEPU collidable against the terrain mesh *and* receives the analytic
+FEE impulse at the edge. Where the lip is against an uncut face, both paths
+push back on the same soil. There is no arbitration rule. (Direction and
+location differ, so it does not simply double the force, but the split is
+uncontrolled.)
+
+**D5 — Capture has no momentum.** Soil is removed from the bench (velocity ≈ 0)
+and added to the bucket body's inertia with no impulse. `RefreshLoadInertia`
+also only runs when the load changes by more than 4 kg, so a slowly filling
+bucket has a stale inertia for up to 4 kg.
+
+**D6 — The TB216 inherits the U17's published ground pressure.** `tb216Rig` is
+`{ u17Rig with ... }` and does not override `Spec.GroundPressure` (still
+25.5 kPa). The implied contact area differs (0.691 m² vs 0.666 m²), so the
+number presented as this machine's spec is not its spec. Data-honesty defect.
+
+**D7 — Telemetry-adjacent: the `DumpRatePerTick`/`BucketFillPerTick` are per
+*machine class* but scaled by capacity ratio.** For the Cat 320 that is
+×22.9 — a 27 kg/s fill rate. Untested; flagged before Phase 2C.
+
+### 4.2 Deliberate approximations (documented, not defects)
+
+- Quasistatic hydraulics with no pressure state (§3.1). This is the
+  training-sim-standard simplification and it produces the *feel* the README
+  claims; it is simply not enough for stall dynamics, relief transients or
+  power limits.
+- Rigid terrain contact carrying the machine's weight, with track drive as a
+  capped servo. No terramechanics at all.
+- FEE N-factors folded into two constants (§3.3) — explicitly budgeted as
+  hand-tuned in `Tuning.fs`.
+- Pour and retention by mouth tilt — a gravity proxy, not granular flow.
+- Cohesive failure as a per-pair column comparison with a fixed wedge size.
+- Settling as a cellular relaxation rather than a stress field.
+
+### 4.3 Where mass, momentum and energy are created, lost or duplicated
+
+| Quantity | Where | What happens |
+| --- | --- | --- |
+| **Energy in** | Track servo (`TrackGain`, cap) | Tractive force is a function of velocity error alone. Nothing accounts for the mechanical power it implies, so full drawbar pull is available while stationary. |
+| **Energy in** | Swing motor | Constant 2.5 kN·m cap, no relief pressure, no accumulator. |
+| **Momentum lost** | `Carve` → packet spawn | Carved mass leaves with a *scripted* velocity (`min(speed, 1.5) m/s` + 0.3 up), not the tool's momentum. The soil does not slow the tool beyond the separate FEE force. |
+| **Momentum created** | `RefreshLoadInertia` | Payload mass is added to the bucket with zero momentum. |
+| **Momentum created** | `PourTick` | Poured mass leaves with the bucket *body* velocity, and the reaction on the bucket is not applied. |
+| **Force duplicated** | D4 above | Contact normal force + analytic FEE at the same face. |
+| **Force invented** | D1 above | Overstated torque cap near stroke ends. |
+| **Force missing** | Track/soil | No normal-load-dependent traction, so no wheelspin, no sinkage resistance, no grade resistance beyond gravity. |
+| **Energy dissipated** | Track lateral damping, FEE low-pass | Fine, but the damping coefficient has no μN basis. |
+
+### 4.4 Quantitative model-versus-reference comparisons
+
+Figures: `docs/physics-baseline/analytic/`.
+
+**(a) FEE N-factors.** The sim uses `N_γ = 6.0`, `N_c = 5.0` for every soil and
+every tool pose. The published trial-wedge closed forms (Reece/McKyes via
+Holz et al., ISARC 2013, eq. 2 with α = 0 and δ = ⅔φ as an estimate) give:
+
+| Soil | φ (L) | c kPa (L) | N_γ @ rake 45° | N_c @ 45° | N_γ @ rake 90° |
+| --- | --- | --- | --- | --- | --- |
+| Topsoil | 40° | 2.1 | 2.06 | 1.25 | 9.36 |
+| Dry sand | 39° | 0 | 1.98 | 1.25 | 8.12 |
+| Wet sand | 33° | 8.7 | 1.59 | 1.25 | 4.04 |
+| Gravel | 44° | 0 | 2.46 | 1.27 | 18.62 |
+| Clay | 21° | 4.8 | **1.11** | **1.32** | 1.54 |
+
+So at a 45° rake the sim over-predicts cutting resistance by **2.4× (gravel) to
+4.4× (clay)**; at a 90° rake it *under*-predicts gravel by 3×. The error is not
+a scale factor — it has the wrong sign for different materials and poses. Clay
+(cohesion-dominated) is the worst case: the sim's cohesion term is 5.0/1.32 ≈
+3.8× the closed form.
+
+**(b) Repose slope.** The `min(0.05c, 0.35)` bonus makes cohesive spoil stand
+far steeper than its friction angle:
+
+| Soil | reference `atan(tan φ)` | sim model | error |
+| --- | --- | --- | --- |
+| Clay | 21.0° | **32.0°** | +11.0° |
+| Wet sand | 33.0° | **45.0°** | +12.0° |
+| Grass | 38.0° | **45.0°** | +7.0° |
+| Topsoil | 40.0° | 43.4° | +3.4° |
+| Dry sand / gravel | 39° / 44° | unchanged | 0 |
+
+Note the saturation: wet sand and grass both land on the 45° cap (0.35 added to
+tan φ ≥ 0.65). Piles and trench floors in cohesive soil are 7–12° too steep,
+which is visible and affects how much a trench can hold before failing.
+
+**(c) Cohesive stand-up height is exact.** `Settle.criticalHeight` reproduces
+`4c/γ` to the third decimal for all six materials. Good.
+
+### 4.5 What has *not* been established
+
+- No comparison against measured excavation forces, DEM reference data or
+  instrumented machine data exists. The FEE comparison above is model-vs-model.
+- No published lift-capacity curve for the U17 at a stated reach was found, so
+  §1.1's 5.8 kN is a baseline, not a validation.
+- Spec-sheet values disagree across revisions (U17 pump 16.6 vs 17.3 L/min;
+  Cat swing torque 74 vs 82 kN·m). `Tuning.fs` freezes one config, which is the
+  right call, but it means "spec" numbers carry ±5 %.
+- The reference N-factor formulas were transcribed from a PDF whose Greek
+  symbols did not survive text extraction; the `N_γ` form is fully legible and
+  was reconstructed without ambiguity, `N_c` contains one ambiguous symbol
+  resolved by plausibility (magnitude 1.1–2.9 across the table). **The
+  conclusion in (a) does not depend on that ambiguity**: a constant cannot
+  match a factor that spans 1.1–18.6 across materials and rakes.
+- At rake 90° with δ = ⅔φ the reference itself approaches the singularity the
+  paper warns about (ρ+δ+φ+β → π); those columns are shown for shape, not as
+  targets. Production code needs the published fallback.
+
+---
+
+## 5. Numerical methods and stability
+
+- Fixed 60 Hz, 4 substeps → 240 Hz constraint solve, 8 velocity iterations.
+  Mass ratio chassis 860 kg : bucket 50 kg : packet ~3 kg, kept out of the
+  constraint graph (packets are not rigid bodies).
+- Nothing integrates a stiff ODE today. The stiffest dynamics are the motor
+  caps and the contact springs (`SpringSettings(30, 1)`), both handled by the
+  solver. **Phase 3 introduces the first genuinely stiff subsystem** — chamber
+  pressure with `β_e ≈ 1.4 GPa` — and will need either substepping at ~1–2 kHz
+  for the hydraulic state or an implicit/linearised update. The current tick
+  must not be handed raw 1.4 GPa stiffness.
+- The FEE low-pass makes resistance a 55 ms-lagged force. That hides cell
+  boundary pops and makes the force *smooth*, but it also means the measured
+  resistance peak lags the actual cut by ~3 ticks, and a force-gated removal
+  rule (Phase 2A) must not be built on the smoothed value alone.
+- `CutDepth` is a geometric measurement, not a deformation. When the terrain
+  mesh under the bucket is rebuilt (≤ 1 tile/tick), contact geometry jumps; the
+  tail latency in §1.4 is that rebuild.
+- Determinism depends on pinned thread count + `Simulation.Deterministic`. It
+  is same-binary/same-platform only; the harness's determinism check reflects
+  that and must not be read as cross-platform reproducibility.
+
+---
+
+## 6. Phased plan
+
+Ordered by (evidence × leverage) ÷ risk. Each phase states what changes, the
+acceptance tests, and when to stop.
+
+### Phase 2A — Force-gated removal (highest leverage, do first)
+
+**Phenomenon.** A cylinder that cannot overcome the soil's failure force does
+not cut. Today the bucket cuts regardless and the force merely decelerates it.
+
+**Change.** Make the carve budget a function of available cutting force:
+compute the FEE demand for the *proposed* removal, compare it with the force the
+active cylinders can deliver at that pose (from `Linkage.torqueCap` mapped
+through the Jacobian to the edge), and remove only the fraction the machine can
+actually shear. Keep the ledger exact: partial removal by mass, not by carving a
+smaller bowl.
+
+**Acceptance.**
+- Clay at 0.4 m depth: the U17 cannot complete the stroke; achieved depth stalls
+  below `d_max(relief, geometry)`.
+- Topsoil at the same depth: the stroke completes (the existing DigTests
+  contract stays green).
+- `cut_force` peak ≤ available edge force + 10 % at all times (new check).
+- Mass conservation unchanged (< 1e-9).
+- No change to step cost beyond ±10 % p95.
+
+**Stop if** the gating requires per-tick iterative solves that blow the p95
+budget; fall back to a 2-tick lag with an explicit "cutting" state machine and
+record that as a limitation.
+
+### Phase 2B — Real N-factors, rake, slicing, adhesion
+
+**Change.** Replace `FeeGammaFactor`/`FeeCohesionFactor` with
+`N_γ(φ, δ, ρ, β*)` and `N_c(...)`, minimising over β (failure angle) per slice;
+take rake `ρ` from the actual lip pose; slice the engaged width into 8–16
+pieces using the terrain's local free surface; add the adhesion term; keep the
+surcharge from the *mass* actually ahead of the blade rather than a fill ratio;
+add the singularity fallback.
+
+**Acceptance.**
+- `analytic/cut-resistance` ratio (sim ÷ reference) within 0.5–2.0 for every
+  material at rake 45°, and the *ordering* across materials is preserved
+  (gravel > dry sand > wet sand > clay at equal depth).
+- Force vs depth shows the correct quadratic gravity term and linear cohesion
+  term separately (fit exponents 1.9–2.1 and 0.9–1.1).
+- Clay/topsoil resistance ratio moves from the measured 2.4× toward the
+  reference 1.3–1.5× at equal depth.
+
+**Stop if** the closed forms cannot be reproduced from a primary source with
+symbols intact; then implement the trial-wedge equilibrium numerically instead
+of the closed form, and document the derivation.
+
+### Phase 2C — Bucket filling, retention and discharge
+
+**Phenomenon.** A bucket holds what its geometry and the material's friction can
+hold, and loses it when the mouth tips past the material's angle of repose.
+
+**Change.** Replace the fill-rate cap and the mouth-tilt retention ramp with
+geometry: the engaged bowl volume, the displaced-soil trajectory, retention as
+a function of mouth orientation *and* material friction/cohesion, and discharge
+as a granular flow whose rate falls as the heap empties. Fix D7 (per-class
+rates) by deriving rates from geometry and gravity rather than scaling the
+U17's tuned numbers.
+
+**Acceptance.**
+- Fill mass for a given sweep is within 25 % of the geometry's swept volume ×
+  loose density, for all six materials.
+- A full bucket holds its load at any mouth angle above repose and loses it
+  below, per material (sand rushes out, clay hangs).
+- Pour rate falls monotonically as the bucket empties; the total poured mass
+  equals the payload to 1e-9.
+- Cat 320 fill and dump timing is plausible for a 1.19 m³ bucket (report the
+  measured numbers as a baseline; no published figure).
+
+**Stop if** geometry-derived fill cannot be reconciled with the existing ledger
+without a new representation; then keep the scalar payload and document the
+geometry as an *estimate* used only for rates.
+
+### Phase 3 — Lumped-parameter hydraulics
+
+**Change.** Per chamber: `dp/dt = β_e/V·(Q_net − V̇)`, orifice valve flow
+`Q = C_d·A_v·√(2|Δp|/ρ)·sgn`, relief valve, internal leakage, cylinder seal
+friction, pump displacement with load sensing, and a corner-power limit
+`Σ p·Q ≤ P_engine·η`. Fix D1 (separate the force path from the velocity clamp).
+Substep the hydraulic state (target 1–2 kHz, or a linearly-implicit pressure
+update) and feed the solver a *force* each 60 Hz tick, not a stiffness.
+
+**Acceptance.**
+- Blocked actuator: pressure rises to relief and holds; the joint creeps by an
+  amount consistent with leakage; no oscillation, no NaN.
+- Relief limiting: pressure never exceeds relief by more than 5 %.
+- Flow sharing still matches Phase 1 (0.5/0.5 on a shared circuit).
+- Pump power saturation: with all three functions at full lever against a
+  moderate load, total power ≤ engine limit, and the functions slow together.
+- Stability across dt: halving the tick and doubling it changes steady-state
+  values by < 5 %.
+- Phase 1 hashes will change; every changed expectation is justified in the
+  commit message.
+
+**Stop if** substepping cannot fit the budget: report the measured cost and
+propose hydraulic-state decimation (update pressures at 240 Hz with force
+interpolation) rather than silently dropping the model.
+
+### Phase 4 — Track terramechanics
+
+**Prerequisite (blocking):** the rig has no shoe width or track length on
+ground. Add `TrackLengthOnGround` and `ShoeWidth` to `MachineRig` and fill them
+from published geometry. For the U17, the spec ground pressure implies
+**0.666 m²** of contact area; 2 × 1.45 m × 0.23 m = 0.667 m² is consistent with
+the published 230 mm rubber track. For the Cat 320, 5.32 m² vs 2 × 4.45 × 0.60 m
+= 5.34 m². Record both as **S** with the arithmetic, not as tunables.
+
+**Change.** Per contact patch: Bekker pressure–sinkage
+`p = (k_c/b + k_φ)·z^n` to get sinkage from the normal load; Janosi–Hanamoto
+`τ = (c + p·tan φ)(1 − e^{−j/K})` over accumulated shear displacement `j`;
+replace the constant force cap with `μ(j,N)`; add turning resistance; persist
+sinkage/rut depth in the soil cells so repeated passes compact (the compaction
+field already exists) and wet ground can trap the machine.
+
+**Acceptance.**
+- Static sinkage vs load follows `z = (p/(k_c/b + k_φ))^{1/n}` within 10 %.
+- Traction–slip curve saturates at `c + p tan φ`; the drawbar pull at 20 % slip
+  is within 20 % of `μ·N` at the measured normal load.
+- Soft ground: with `k_φ` reduced, the machine becomes stuck (no forward
+  progress at full lever) — and recovers if the bucket is used to pull.
+- Incline: gradeability on gravel within 5° of the published figure, if one is
+  available; otherwise report the measured limit as a baseline.
+- Rut depth after N passes is monotonic and bounded.
+
+**Stop if** per-patch sinkage destabilises contacts; then use the analytic
+track-vs-heightfield contact the research digest recommends instead of mesh
+contacts, and document the switch.
+
+### Phase 5 — Soil failure and material behaviour
+
+**Change.** Replace the per-pair repose bonus and the fixed 510-unit wedge with
+a local Mohr–Coulomb margin on effective stress (using the existing moisture and
+compaction fields), a wedge whose mass is computed from the geometry, and
+dilatancy/compaction coupling. Keep the terrain cheap and detail local.
+
+**Acceptance.**
+- Repose angles match `atan(tan φ)` within 2° for cohesionless materials and
+  follow the cohesion margin (not a cap) for cohesive ones.
+- Trench wall of height `h` fails at `h ≈ 4c/γ` ± 15 % and the failed mass
+  matches the computed wedge within 20 %.
+- Repeated loading compacts without changing mass.
+
+### Phase 6 — Verification and validation
+
+Turn every acceptance test above into a scenario or an xUnit test. Add the
+system-level list from the fidelity brief: lift the chassis with the arm, stall
+against highly resistant material, tip due to load and reach, get stuck, full
+cycle, deterministic replay, no NaN/infinity/runaway. Every changed existing
+test expectation must be justified in the commit.
+
+### Phase 7 — Performance
+
+Budget: keep the sandbox tick at or below **1.5 ms median / 4 ms p95** on this
+host (Phase 1 baseline: 0.64 / 0.78). Measure each subsystem separately and
+together. Zero steady-state allocation is a hard gate; the harness already
+reports it.
+
+---
+
+## 7. Reference data still needed
+
+| Item | Needed for | Status |
+| --- | --- | --- |
+| U17/TB216 shoe width, track length on ground | Phase 4 (blocking) | **S** available in the spec digest (230 mm); length is implied (0.666 m² / 2 / 0.23 m = 1.45 m) — must be confirmed against the workshop manual |
+| U17 lift capacity vs reach | validating Phase 1's 5.8 kN baseline | not found |
+| Measured cutting force for any of these soils | Phase 2 validation | not available; model-vs-model only |
+| Bekker `k_c`, `k_φ`, `n` for the four site soils | Phase 4 | literature values exist (Wong); must be recorded with provenance when used |
+| Janosi `K` (shear deformation modulus) per soil | Phase 4 | literature, soil-dependent; needs a table with sources |
+| Hydraulic bulk modulus, valve `C_d·A_v`, relief dynamics | Phase 3 | catalogue/typical values; must be labelled **E** |
+| Engine torque/power curve (D902) | Phase 3 power limit | **S** rated 11.2 kW; curve not found |
+
+---
+
+## 8. Limits of this audit
+
+- The harness measures the model as written. It cannot tell you whether the
+  model *should* be written that way; that is what §6's references are for.
+- The reference curves in §4.4 come from a comparison implementation in
+  `tools/Gravemaskin.Experiments/Reference.fs`, not from the simulator and not
+  from measurement. They are a yardstick with known assumptions (δ = ⅔φ,
+  α = 0, planar failure, no surcharge term).
+- Kinetic energy, constraint error and contact-force totals are not recorded
+  yet. If a later phase needs an energy audit, `Physics` must expose constraint
+  impulses; that is deliberately not in Phase 1.
+- All timings are one machine, one run. Treat them as relative.

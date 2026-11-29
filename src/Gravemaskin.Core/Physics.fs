@@ -90,6 +90,19 @@ type Physics(threadCount: int) =
 
     member _.BodyCount = simulation.Bodies.ActiveSet.Count
 
+    /// Every allocated body, awake or asleep. Sleeping bodies leave the active
+    /// set, so this is the honest "how many bodies exist" count.
+    member _.AllBodyCount =
+        let mutable total = 0
+
+        for index in 0 .. simulation.Bodies.Sets.Length - 1 do
+            let set = simulation.Bodies.Sets.[index]
+
+            if set.Allocated then
+                total <- total + set.Count
+
+        total
+
     /// Poses of every body in every set, for determinism hashing and tests.
     member _.HashBodyPoses() =
         let mutable hash = 14695981039346656037UL // FNV-1a offset basis

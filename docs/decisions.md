@@ -135,3 +135,36 @@ Now there is one model:
 Consequences: packets fall through machine bodies (nothing rests on the
 boom or tracks); a sleeping machine is now woken by arm/swing input
 (previously live clump bodies kept it awake by accident).
+
+## 2026-11-29 — Physics fidelity: audit + measurement harness (no model changes)
+
+Phase 0 and Phase 1 of the physical-fidelity work, per
+`docs/physics-fidelity.md`. The simulation's *behaviour* was not changed; what
+changed is that it is now measurable.
+
+- **`Excavator/Telemetry.fs` + `World.CaptureTelemetry`**: a read-only,
+  allocation-free per-tick measurement channel (75 columns) covering joints,
+  cylinder lengths/arms/caps, implied static load pressure, granted flow and
+  flow-sharing scale, tip pose and speed, cut depth and FEE resistance, payload
+  and mass ledger, pose/tilt, track drive/penetration/slip and load estimate.
+  A test asserts that capturing telemetry does not perturb the body-pose hash.
+- **Lumped constant** `CylinderState` and `Machine.GravityTorque`: the load
+  pressure shown during digging is the *static* demand (gravity + payload +
+  FEE torque ÷ arm ÷ area). It is a diagnostic; nothing reads it back. Clay
+  digging peaks at 26.6 MPa against 21.6 MPa relief; topsoil never exceeds
+  12.5 MPa.
+- **`tools/Gravemaskin.Experiments`** (`just experiments`): ten scripted
+  scenarios (boom lift, flow sharing, single-function flow, lift capacity, dig
+  in topsoil/clay, full dig–swing–dump, drawbar, pivot turn, sandbox perf), a
+  determinism run, and four analytic sweeps, emitting CSV + SVG + JSON.
+  `just baseline` publishes the curated snapshot to `docs/physics-baseline/`.
+  Every scenario carries pass/fail checks with the expected value in words.
+- **Reference model** (`Reference.fs`, tool only): Reece/McKyes trial-wedge
+  N-factors, `4c/γ`, `atan(tan φ)`, spec-inverted contact area. Used to compare,
+  never in the sim.
+- Audit findings recorded there, in order of leverage: removal is not
+  force-gated (clay cuts 0.54 m deep while the stick is over relief); the
+  moment-arm clamp leaks force capacity near stroke ends; the full lip width is
+  assumed engaged; contact and FEE resistance can double-count at a face; and
+  the folded N-factors over-predict clay by ~4× while under-predicting gravel
+  at steep rake. Repose slopes run 7–12° too steep for cohesive soils.
