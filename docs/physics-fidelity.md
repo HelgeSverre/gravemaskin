@@ -111,7 +111,7 @@ is in `docs/physics-baseline/summary.json`.
 
 ---
 
-## 1.5 After Phase 2A (current)
+## 1.5 After Phase 2A (superseded by §1.6)
 
 Same scenarios, same host, Phase 0/1 commit `495041d` versus the Phase 2A
 build. Soil reaction is now clamped by the implement's cutting capability, and
