@@ -70,8 +70,10 @@ substeps and 8 velocity iterations, 4 pinned threads. Host: Apple Silicon,
 | Mass conservation error | 3.8 × 10⁻¹¹ | 7.0 × 10⁻¹¹ |
 | Bucket emptied on dump | 0.000 kg left | (not run) |
 
-Clay resists 2.4× harder than topsoil and the bucket cuts **1.6× deeper**.
-That is not a soil property: it is D2 in §4.1.
+Two things in that table are not soil properties. Clay resists 2.4× harder than
+topsoil because the folded cohesion term overstates it (§4.4a), and the bucket
+cuts **1.6× deeper** in clay because removal did not depend on force at all —
+the defect Phase 2A addresses (§4.1 D2, §1.5).
 
 ### 1.3 Tracks
 
@@ -543,6 +545,12 @@ decision downstream (including this gate) inherits that. Then the edge contact,
 then bucket filling.
 
 ### Phase 2B — Real N-factors, rake, slicing, adhesion
+
+**Entry condition (from Phase 2A):** accept that the tool is still not *blocked*
+by soil it cannot shear, and add a cutting-edge contact so it is — a small
+collider behind the teeth, or a one-sided analytic contact against the surface
+heightfield. Without it, every force improvement changes the rate of excavation
+but never prevents the bucket sinking into material it cannot fail.
 
 **Change.** Replace `FeeGammaFactor`/`FeeCohesionFactor` with
 `N_γ(φ, δ, ρ, β*)` and `N_c(...)`, minimising over β (failure angle) per slice;
