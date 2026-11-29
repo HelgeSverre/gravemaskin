@@ -62,6 +62,23 @@ module Columns =
         let values = get columns name
         if values.Length = 0 then 0.0 else Array.average values
 
+    /// Share of samples (where `gate` exceeds `gateThreshold`) whose `name`
+    /// is below `valueThreshold`. Used for "how often is the cut limited".
+    let shareBelow (columns: Dictionary<string, float[]>) (name: string) (gate: string) (gateThreshold: float) (valueThreshold: float) =
+        let values = get columns name
+        let gates = get columns gate
+        let mutable total = 0
+        let mutable below = 0
+
+        for i in 0 .. values.Length - 1 do
+            if i < gates.Length && gates.[i] > gateThreshold then
+                total <- total + 1
+
+                if values.[i] < valueThreshold then
+                    below <- below + 1
+
+        if total = 0 then 0.0 else float below / float total
+
     /// Mean of `name` over samples whose `tick` column is at least `minTick`.
     let meanAfter (columns: Dictionary<string, float[]>) (name: string) (minTick: float) =
         let values = get columns name
@@ -451,7 +468,8 @@ module Scenarios =
           SampleEvery = 2
           Plots =
             [ PlotSpec.ofTime "Cutting depth below the bench" "m" [ "cut_depth" ]
-              PlotSpec.ofTime "FEE cutting resistance applied to the bucket" "N" [ "cut_force" ]
+              PlotSpec.ofTime "Cutting force: capability vs applied reaction" "N" [ "cut_available"; "cut_force" ]
+              PlotSpec.ofTime "Share of the bite the machine can shear" "0..1" [ "cut_gate" ]
               PlotSpec.ofTime "Payload absorbed into the bucket" "kg" [ "payload_kg" ]
               PlotSpec.ofTime "Tip height against local surface height" "m" [ "tip_y"; "surface_tip" ]
               PlotSpec.ofTime "Track slip while digging" "ratio" [ "slip"; "slipping" ] ]
@@ -460,7 +478,24 @@ module Scenarios =
                 let payloadPeak = Columns.peak columns "payload_kg"
                 let resistancePeak = Columns.peak columns "cut_force"
                 let tailPayload = Columns.last columns "payload_kg"
+                let peakDepth = Columns.peak columns "cut_depth"
+                let gateMean = Columns.meanWhere columns "cut_gate" "cut_depth" 0.02
+
+                let limitedShare =
+                    Columns.shareBelow columns "cut_gate" "cut_depth" 0.02 0.99
+
+                let limitedPercent = format (limitedShare * 100.0) + " percent"
                 let error = conservationError world
+
+                // The reaction must never exceed what the cylinders can push:
+                // the clamp is exact, so anything above a newton is a bug.
+                let force = Columns.get columns "cut_force"
+                let available = Columns.get columns "cut_available"
+                let mutable overshoot = 0.0
+
+                for i in 0 .. force.Length - 1 do
+                    if i < available.Length && available.[i] > 0.0 then
+                        overshoot <- max overshoot (force.[i] - available.[i])
 
                 let hole =
                     match world.SoilState with
@@ -483,7 +518,39 @@ module Scenarios =
                           "< 1e-6 relative"
                           $"{error:E2}"
                           (error < 1e-6)
-                      info "lowest column in probe region" "start was 2.0 m" $"{format hole} m" ]
+                      pass
+                          "soil reaction never exceeds available cutting force"
+                          "<= 1 N overshoot"
+                          $"{format overshoot} N"
+                          (overshoot <= 1.0)
+                      info "lowest column in probe region" "start was 2.0 m" $"{format hole} m"
+                      info "mean force gate while cutting" "1 = unrestricted" $"{format gateMean}" ]
+
+                let materialChecks =
+                    match material with
+                    | Clay ->
+                        // The point of force gating: a cohesive material that
+                        // demands more than the relief setting can only be
+                        // taken in part, however hard the operator pulls.
+                        // The bit depth is reported, not asserted: gating the
+                        // REMOVED VOLUME does not gate tool penetration (the
+                        // teeth are not colliders), so the geometric depth
+                        // grows while the bench stays high. See the audit's
+                        // Phase 2A result.
+                        [ pass
+                              "force limits the cut for much of the stroke"
+                              "> 20% of cutting ticks gated"
+                              limitedPercent
+                              (limitedShare > 0.2)
+                          info "peak geometric cut depth" "not a removal metric" $"{format peakDepth} m" ]
+                    | _ ->
+                        [ pass
+                              "the cut proceeds nearly unrestricted"
+                              "< 20% of cutting ticks gated"
+                              limitedPercent
+                              (limitedShare < 0.2) ]
+
+                let baseChecks = baseChecks @ materialChecks
 
                 if swing then
                     baseChecks

@@ -57,6 +57,12 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
     let mutable spillSpread = Vector3.Zero
     // Dig observables for the experiment harness (no effect on behaviour).
     let mutable lastCutDepth = 0.0f
+    let mutable lastCutAvailable = 0.0f
+    let mutable lastCutGate = 0.0f
+    // Hard ceiling on the applied soil reaction this tick. The smoothing must
+    // not let the force exceed what the cylinders can deliver, or the soil
+    // would push the machine harder than the machine pushes the soil.
+    let mutable cutForceCap = infinityf
     let mutable lastSoilSample = struct (0uy, 0uy, 0uy)
     // Scenery: trees are static trunks; the shell draws them at ground level.
     let treePositions = ResizeArray<Vector3>(96)
@@ -144,6 +150,14 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
 
     /// Cut soil waiting on the blade (kg per material) — mass in flight.
     member _.SpillPending = spillPending
+
+    /// Share of the last bite the machine had the cutting force to shear
+    /// (0..1). 1 means the cut was not force-limited; < 1 means the cylinders
+    /// are against relief on soil.
+    member _.CutGate = lastCutGate
+
+    /// Cutting force the implement cylinders could deliver at the last cut (N).
+    member _.CutAvailable = lastCutAvailable
 
     /// Events raised by the most recent Step; consume before stepping again.
     member _.Events: ResizeArray<GameEvent> = events
@@ -287,9 +301,43 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
                 let props = Tuning.soil (Volume.materialOfByte matByte)
                 lastSoilSample <- struct (matByte, compByte, moistByte)
 
-                // Swept cut across the lip's width.
-                Array.fill carveScratch 0 MaterialCount 0.0
                 let lip = m.LipAxis
+                let fill = float32 (m.BucketLoadKg / capacity)
+
+                // --- force gate ---------------------------------------------
+                // What the soil resists, and what the cylinders could push
+                // along the cut direction at this pose. Removal is limited to
+                // the ratio: a machine that cannot shear the full bite takes
+                // part of it, and the cut force can never exceed what the
+                // machine can actually deliver (Newton's third law — the soil
+                // cannot push back harder than the tool pushes).
+                //
+                // Static capability only: gravity assist, momentum and the
+                // anchorage of the tracks are not in this number. Phase 2B
+                // replaces the linear share with a yield criterion.
+                let cutDirection = Vector3.Normalize edgeVelocity
+
+                let demand =
+                    Fee.resistanceAt m.CutMaxDepth props compByte moistByte depth m.CutWidth
+                    * (1.0f + Tuning.FeeSurchargeFactor * fill)
+
+                let available =
+                    if speed > 1.0e-4f then m.AvailableForceAt(edge, cutDirection) else 0.0f
+
+                let gate =
+                    if not (Single.IsFinite available) || demand <= available then
+                        1.0f
+                    elif available <= 0.0f then
+                        0.0f
+                    else
+                        available / demand
+
+                lastCutAvailable <- available
+                lastCutGate <- gate
+                cutForceCap <- if Single.IsFinite available then available else infinityf
+
+                // Swept cut across the lip's width, limited by the gate.
+                Array.fill carveScratch 0 MaterialCount 0.0
                 let mutable removed = 0.0
 
                 for i in 0 .. m.CutPoints - 1 do
@@ -299,7 +347,14 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
                         else
                             float32 i / float32 (m.CutPoints - 1) * 2.0f - 1.0f
 
-                    removed <- removed + Soil.carveBowl state (edge + lip * (t * m.CutSpan)) m.CutRadius carveScratch
+                    removed <-
+                        removed
+                        + Soil.carveBowlFraction
+                            state
+                            (edge + lip * (t * m.CutSpan))
+                            m.CutRadius
+                            gate
+                            carveScratch
 
                 // Mouth gate: soil shears over the lip into the bowl only
                 // when the open face leads the motion (a curl-through cut).
@@ -343,18 +398,30 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
                             spillPending.[materialIndex] <-
                                 spillPending.[materialIndex] + carveScratch.[materialIndex] - absorbed
 
-                // FEE resistance opposing the cut direction, plus the
-                // surcharge of the heap a filling bucket pushes ahead.
-                let fill = float32 (m.BucketLoadKg / capacity)
-
-                let magnitude =
-                    Fee.resistanceAt m.CutMaxDepth props compByte moistByte depth m.CutWidth
-                    * (1.0f + Tuning.FeeSurchargeFactor * fill)
-
-                targetForce <- -Vector3.Normalize edgeVelocity * magnitude
+                // Reaction opposing the cut: the soil's demand, clamped by
+                // what the machine can deliver (see the gate above). The
+                // surcharge of the heap a filling bucket pushes ahead is
+                // already folded into `demand`.
+                let magnitude = if Single.IsFinite available then min demand available else demand
+                targetForce <- -cutDirection * magnitude
 
             this.FlushSpill(state, pieceMass, not cutting)
             feeForce <- Vector3.Lerp(feeForce, targetForce, Tuning.FeeSmoothing)
+
+            // Clamp the SMOOTHED force as well: when the cylinders are pushed
+            // against relief mid-stroke, the lagged force would otherwise keep
+            // pushing past the machine's capability for a few ticks.
+            if not cutting then
+                cutForceCap <- infinityf
+
+            let smoothed = feeForce.Length()
+
+            if smoothed > cutForceCap then
+                feeForce <-
+                    if smoothed > 0.0f then
+                        feeForce * (cutForceCap / smoothed)
+                    else
+                        Vector3.Zero
 
             if feeForce.LengthSquared() > 1.0f then
                 let mutable bucketRef = physics.Simulation.Bodies.[m.Bucket]
@@ -811,6 +878,8 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
 
             sample.CutDepth <- lastCutDepth
             sample.CutResistance <- feeForce.Length()
+            sample.CutAvailable <- lastCutAvailable
+            sample.CutGate <- lastCutGate
             let struct (matByte, compByte, moistByte) = lastSoilSample
             sample.SoilMaterial <- float32 matByte
             sample.SoilCompaction <- float32 compByte
@@ -934,6 +1003,14 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
         | None -> ()
 
         this.DigTick()
+
+        // A cut the cylinders cannot shear is a hydraulic stall even while the
+        // linkage is still creeping. Before force gating this event only fired
+        // on a near-zero joint rate, which missed exactly the case that
+        // matters: relief pressure, not the operator, setting the cut rate.
+        if lastCutDepth > 0.02f && lastCutGate > 0.0f && lastCutGate < 0.75f then
+            events.Add HydraulicStall
+
         physics.Step()
 
         match soilState with

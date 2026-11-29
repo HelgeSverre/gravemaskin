@@ -68,10 +68,15 @@ module Carve =
         (state: SoilState)
         (center: Vector3)
         (radius: float32)
+        (fraction: float32)
         (removedByMaterial: float[])
         (looseOnly: bool)
         =
         let config = state.Config
+        let fraction = Math.Clamp(fraction, 0.0f, 1.0f)
+        if fraction <= 0.0f then
+            0.0
+        else
         let inv = 1.0f / config.CellSize
         let minX = max 0 (int ((center.X - radius) * inv))
         let maxX = min (config.CellsX - 1) (int ((center.X + radius) * inv))
@@ -88,14 +93,32 @@ module Carve =
 
                 if distanceSq < radiusSq then
                     let target = center.Y - MathF.Sqrt(radiusSq - distanceSq)
-                    total <- total + Volume.cutColumnWith state x z target removedByMaterial looseOnly
+                    // A cut the machine cannot shear is only taken part-way:
+                    // lower the column toward the bowl by `fraction` of the
+                    // bite instead of to its underside. Removal stays exact
+                    // (occupancy units), so the ledger is untouched.
+                    let height = state.Heights.[state.ColumnIndex(x, z)]
+                    let limited = height - fraction * (height - target)
+
+                    total <- total + Volume.cutColumnWith state x z limited removedByMaterial looseOnly
 
         total
 
     let bowl (state: SoilState) (center: Vector3) (radius: float32) (removedByMaterial: float[]) =
-        bowlWith state center radius removedByMaterial false
+        bowlWith state center radius 1.0f removedByMaterial false
+
+    /// The blade's cut, limited to `fraction` (0..1) of the bite: what the
+    /// machine has the force to shear this tick. See Sim.DigTick.
+    let bowlFraction
+        (state: SoilState)
+        (center: Vector3)
+        (radius: float32)
+        (fraction: float32)
+        (removedByMaterial: float[])
+        =
+        bowlWith state center radius fraction removedByMaterial false
 
     /// The bucket shell shouldering loose spoil aside: like `bowl`, but it
     /// takes only loose (uncompacted) soil and leaves the bank alone.
     let looseBowl (state: SoilState) (center: Vector3) (radius: float32) (removedByMaterial: float[]) =
-        bowlWith state center radius removedByMaterial true
+        bowlWith state center radius 1.0f removedByMaterial true

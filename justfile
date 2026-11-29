@@ -127,6 +127,9 @@ baseline: _sdk
     #!/usr/bin/env bash
     set -euo pipefail
     export GIT_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unversioned)
+    # Clean first: stale figures from a previous run would otherwise survive
+    # the rsync (the plot file names derive from their titles).
+    rm -rf experiments/out
     PATH="$PWD/.dotnet:$PATH" dotnet run --project tools/Gravemaskin.Experiments -c Release -- --out experiments/out
     out=docs/physics-baseline
     rm -rf "$out"

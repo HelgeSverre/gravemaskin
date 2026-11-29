@@ -4,10 +4,11 @@
   "notes": "Boom and bucket share circuit 0 on the U17 rig; the stick is on circuit 1. All three levers go to full at once. The allocation model divides circuit flow by total demand, so boom and bucket must drop to about one half while the stick keeps its full grant.",
   "seed": 12345,
   "ticks": 360,
+  "timingRepetitions": 1,
   "sampleEvery": 1,
   "samples": 360,
-  "telemetryHash": "0x5d0556df9bd09e7c",
-  "stepMs": {"mean": 0.245493, "median": 0.240958, "p95": 0.280708, "max": 0.351125},
+  "telemetryHash": "0xfb72f6a8e5c73544",
+  "stepMs": {"mean": 0.256554, "median": 0.247959, "p95": 0.30425, "max": 0.35075},
   "allocBytes": {"median": 0, "max": 0},
   "checks": [
     {"name": "shared functions are throttled", "expected": "boom and bucket scales ≈ 0.5", "measured": "boom 0.5, bucket 0.5", "verdict": "pass"},

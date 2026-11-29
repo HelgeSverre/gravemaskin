@@ -4,15 +4,20 @@
   "notes": "Same stroke the DigTests integration contract uses. The soil bed is 2 m deep, 0.25 m cells. Resistance is the smoothed FEE force; payload is the ledgered bucket load scalar.",
   "seed": 777,
   "ticks": 900,
+  "timingRepetitions": 1,
   "sampleEvery": 2,
   "samples": 451,
-  "telemetryHash": "0xda84936db0178615",
-  "stepMs": {"mean": 1.009499, "median": 0.216208, "p95": 2.710709, "max": 6.226625},
-  "allocBytes": {"median": 0, "max": 864},
+  "telemetryHash": "0x5fa721ca5640496e",
+  "stepMs": {"mean": 0.432975, "median": 0.533292, "p95": 0.907542, "max": 4.943458},
+  "allocBytes": {"median": 0, "max": 584},
   "checks": [
-    {"name": "bucket fills", "expected": "> 20 kg", "measured": "43.43 kg", "verdict": "pass"},
-    {"name": "soil resists the cut", "expected": "peak FEE force > 0", "measured": "1.099E+04 N", "verdict": "pass"},
-    {"name": "mass is conserved end-to-end", "expected": "< 1e-6 relative", "measured": "7.02E-011", "verdict": "pass"},
-    {"name": "lowest column in probe region", "expected": "start was 2.0 m", "measured": "1.453 m", "verdict": "info"}
+    {"name": "bucket fills", "expected": "> 20 kg", "measured": "66.38 kg", "verdict": "pass"},
+    {"name": "soil resists the cut", "expected": "peak FEE force > 0", "measured": "7994 N", "verdict": "pass"},
+    {"name": "mass is conserved end-to-end", "expected": "< 1e-6 relative", "measured": "4.30E-011", "verdict": "pass"},
+    {"name": "soil reaction never exceeds available cutting force", "expected": "<= 1 N overshoot", "measured": "0 N", "verdict": "pass"},
+    {"name": "lowest column in probe region", "expected": "start was 2.0 m", "measured": "1.572 m", "verdict": "info"},
+    {"name": "mean force gate while cutting", "expected": "1 = unrestricted", "measured": "0.8908", "verdict": "info"},
+    {"name": "force limits the cut for much of the stroke", "expected": "> 20% of cutting ticks gated", "measured": "37.65 percent", "verdict": "pass"},
+    {"name": "peak geometric cut depth", "expected": "not a removal metric", "measured": "0.3162 m", "verdict": "info"}
   ]
 }

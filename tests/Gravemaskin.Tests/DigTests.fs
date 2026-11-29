@@ -274,12 +274,70 @@ let ``a dumped pile can be dug up again`` () =
     let afterDump = machine.BucketLoadKg
     Assert.True(afterDump < 5.0, $"dumped: {afterDump} kg left")
 
-    // Bring the bucket down into the spill and curl.
-    TestKit.stepAll 120 (inp -1.0f 0.0f -0.6f 0.0f) world |> ignore
-    TestKit.stepAll 240 (inp 0.0f -0.4f -1.0f 0.0f) world |> ignore
+    // Bring the bucket down into the spill and curl: the same validated
+    // stroke that dug the bank, aimed at the loose spoil. (A bespoke
+    // open-loop descent hovered above the hole once the payload mass — and
+    // so the resting pose — shifted by a few kilograms.)
+    TestKit.stepAll 90 (inp -1.0f 0.0f 0.0f 0.0f) world |> ignore
+    TestKit.stepAll 120 (inp 0.0f -1.0f 0.0f 0.0f) world |> ignore
+    TestKit.stepAll 180 (inp 0.0f -0.5f -1.0f 0.0f) world |> ignore
 
     Assert.True(
         machine.BucketLoadKg > afterDump + 5.0,
         $"re-scooping the pile should refill the payload: {machine.BucketLoadKg} kg"
     )
     Assert.True(TestKit.conservationError world < 1e-6)
+
+[<Fact>]
+let ``the cut is force-gated in clay and free in topsoil`` () =
+    // Phase 2A: removal is limited by what the cylinders can shear. Clay's
+    // demand exceeds the relief-derived capability during the stroke, so the
+    // gate must bind; topsoil's does not.
+    let stroke (material: SoilMaterial) =
+        let world = TestKit.soilWorld material
+        use _ = world
+        let machine = world.SpawnMachine(Vector3(8.0f, 0.0f, 8.0f))
+        let sample = TelemetrySample()
+        let mutable cutting = 0
+        let mutable limited = 0
+        let mutable overshoot = 0.0
+
+        let run (ticks: int) (frame: InputFrame) =
+            for _ in 1..ticks do
+                world.Step frame |> ignore
+                world.CaptureTelemetry sample
+
+                if sample.CutDepth > 0.02f then
+                    cutting <- cutting + 1
+
+                    if sample.CutGate < 0.99f then
+                        limited <- limited + 1
+
+                    overshoot <- max overshoot (float sample.CutResistance - float sample.CutAvailable)
+
+        run 90 (inp -1.0f 0.0f 0.0f 0.0f)
+        run 120 (inp 0.0f -1.0f 0.0f 0.0f)
+        run 180 (inp 0.0f -0.5f -1.0f 0.0f)
+
+        struct (float limited / float (max cutting 1), machine.BucketLoadKg, overshoot)
+
+    let struct (clayLimited, clayLoad, clayOvershoot) = stroke Clay
+    let struct (soilLimited, soilLoad, soilOvershoot) = stroke Topsoil
+
+    Assert.True(clayLimited > 0.2, $"clay cut should be force-limited: {clayLimited} of the stroke")
+    Assert.True(soilLimited < 0.2, $"topsoil cut should be nearly free: {soilLimited} of the stroke")
+
+    // Newton's third law, as an invariant: the reaction applied to the bucket
+    // never exceeds what the cylinders can deliver (1 N of float tolerance).
+    Assert.True(clayOvershoot <= 1.0, $"soil reaction exceeded capability by {clayOvershoot} N")
+    Assert.True(soilOvershoot <= 1.0, $"soil reaction exceeded capability by {soilOvershoot} N")
+
+    // Cutting less per bite does not stop the bucket filling over a stroke.
+    Assert.True(clayLoad > 20.0, $"clay bucket should still fill: {clayLoad} kg")
+    Assert.True(soilLoad > 20.0, $"topsoil bucket should fill: {soilLoad} kg")
+
+    // Known limitation, measured and NOT asserted as fixed: gating the
+    // removed volume does not gate tool PENETRATION. The teeth are not
+    // colliders, so the arm can still sink into soil it cannot shear; only
+    // the rate of removal responds to force. Blocking the tool needs a
+    // cutting-edge contact (see docs/physics-fidelity.md, Phase 2A).

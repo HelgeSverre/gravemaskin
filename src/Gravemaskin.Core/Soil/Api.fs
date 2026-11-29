@@ -35,6 +35,18 @@ module Soil =
     let carveBowl (state: SoilState) (center: Vector3) (radius: float32) (removedByMaterial: float[]) =
         Carve.bowl state center radius removedByMaterial
 
+    /// The blade's cut limited to `fraction` of the bite — the share the
+    /// machine has the cutting force to shear this tick. Same accounting as
+    /// `carveBowl`. Accumulates into `removedByMaterial` without zeroing it.
+    let carveBowlFraction
+        (state: SoilState)
+        (center: Vector3)
+        (radius: float32)
+        (fraction: float32)
+        (removedByMaterial: float[])
+        =
+        Carve.bowlFraction state center radius fraction removedByMaterial
+
     /// Loose spoil under a sphere (the bucket shell), removed down to the
     /// sphere's underside; bank soil is untouched. Accumulates like
     /// `carveBowl`. Returns kg removed.

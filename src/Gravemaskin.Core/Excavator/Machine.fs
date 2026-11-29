@@ -337,6 +337,45 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
 
         childPose.Position + Vector3.Transform(pivotOffset, childPose.Orientation)
 
+    /// Largest force the implement cylinders can apply at `point` along
+    /// `direction` (N), from relief pressure × area × moment arm mapped
+    /// through the linkage Jacobian.
+    ///
+    /// For a serial chain, the edge force F produces τ_i = (r_i × F)·axis_i at
+    /// joint i, so a joint with lever gain `a_i = (r_i × direction)·axis_i`
+    /// needs `F·a_i` of torque. The weakest joint sets the limit.
+    ///
+    /// Static capability only: gravity, inertia, track anchorage and the
+    /// bucket's contact with the ground are not included. A joint already at
+    /// its stroke limit contributes zero in the blocked direction.
+    member this.AvailableForceAt(point: Vector3, direction: Vector3) : float32 =
+        let mutable available = infinityf
+
+        for index in 0..2 do
+            let axis = this.JointAxis index
+            let gain = Vector3.Dot(Vector3.Cross(point - this.JointPivot index, direction), axis)
+
+            // A direction with no lever on this joint says nothing about it.
+            if MathF.Abs gain > 1.0e-4f then
+                let joint = joints.[index]
+                let angle = jointAngle jointParents.[index] jointChildren.[index] motorAxes.[index]
+                let sign = if gain > 0.0f then 1.0f else -1.0f
+
+                let atLimit =
+                    (angle >= joint.MaxAngle && sign > 0.0f)
+                    || (angle <= joint.MinAngle && sign < 0.0f)
+
+                // A joint locked against its stop cannot rotate into the cut,
+                // so it contributes no power — the stop carries the reaction
+                // and the rest of the chain still pushes. Skip it rather than
+                // treating it as a zero-capacity member (that would report a
+                // fully curled bucket as unable to push at all).
+                if not atLimit then
+                    let cap = Linkage.torqueCap joint angle sign (this.ReliefPressure joint.Circuit)
+                    available <- min available (cap / MathF.Abs gain)
+
+        available
+
     /// Gravity moment (N·m) about a joint's hinge axis, from the links and
     /// payload below it. Static only: no inertia, no soil, no friction. This is
     /// the load the cylinder must hold, and it is what an implement pump sees

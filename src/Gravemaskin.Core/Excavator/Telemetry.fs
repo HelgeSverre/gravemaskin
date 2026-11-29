@@ -115,6 +115,12 @@ type TelemetrySample() =
     member val CutDepth = 0.0f with get, set
     /// Magnitude of the smoothed FEE resistance applied to the bucket (N).
     member val CutResistance = 0.0f with get, set
+    /// Cutting force the implement cylinders could deliver at this pose (N),
+    /// from relief × area × moment arm through the linkage Jacobian. Infinity
+    /// when the cut direction has no lever on any joint.
+    member val CutAvailable = 0.0f with get, set
+    /// Share of the bite actually taken (0..1): available ÷ demand, clamped.
+    member val CutGate = 0.0f with get, set
     /// Material byte / compaction / moisture sampled at the cutting face.
     member val SoilMaterial = 0.0f with get, set
     member val SoilCompaction = 0.0f with get, set
@@ -234,6 +240,8 @@ module Telemetry =
           // soil interaction
           "cut_depth", (fun s -> float s.CutDepth)
           "cut_force", (fun s -> float s.CutResistance)
+          "cut_available", (fun s -> float s.CutAvailable)
+          "cut_gate", (fun s -> float s.CutGate)
           "soil_mat", (fun s -> float s.SoilMaterial)
           "soil_comp", (fun s -> float s.SoilCompaction)
           "soil_moist", (fun s -> float s.SoilMoisture)

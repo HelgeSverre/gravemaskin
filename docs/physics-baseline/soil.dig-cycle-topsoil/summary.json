@@ -4,15 +4,19 @@
   "notes": "Same stroke the DigTests integration contract uses. The soil bed is 2 m deep, 0.25 m cells. Resistance is the smoothed FEE force; payload is the ledgered bucket load scalar.",
   "seed": 777,
   "ticks": 900,
+  "timingRepetitions": 1,
   "sampleEvery": 2,
   "samples": 451,
-  "telemetryHash": "0xf3cf82aa14afd3ae",
-  "stepMs": {"mean": 1.104137, "median": 0.260416, "p95": 3.12175, "max": 8.851042},
-  "allocBytes": {"median": 0, "max": 25512},
+  "telemetryHash": "0xa1eedfa1aa3ae520",
+  "stepMs": {"mean": 0.856275, "median": 0.421834, "p95": 3.226291, "max": 9.2615},
+  "allocBytes": {"median": 0, "max": 24648},
   "checks": [
-    {"name": "bucket fills", "expected": "> 20 kg", "measured": "43.86 kg", "verdict": "pass"},
-    {"name": "soil resists the cut", "expected": "peak FEE force > 0", "measured": "4497 N", "verdict": "pass"},
-    {"name": "mass is conserved end-to-end", "expected": "< 1e-6 relative", "measured": "3.76E-011", "verdict": "pass"},
-    {"name": "lowest column in probe region", "expected": "start was 2.0 m", "measured": "1.438 m", "verdict": "info"}
+    {"name": "bucket fills", "expected": "> 20 kg", "measured": "46.9 kg", "verdict": "pass"},
+    {"name": "soil resists the cut", "expected": "peak FEE force > 0", "measured": "4574 N", "verdict": "pass"},
+    {"name": "mass is conserved end-to-end", "expected": "< 1e-6 relative", "measured": "4.22E-011", "verdict": "pass"},
+    {"name": "soil reaction never exceeds available cutting force", "expected": "<= 1 N overshoot", "measured": "0 N", "verdict": "pass"},
+    {"name": "lowest column in probe region", "expected": "start was 2.0 m", "measured": "1.442 m", "verdict": "info"},
+    {"name": "mean force gate while cutting", "expected": "1 = unrestricted", "measured": "0.9938", "verdict": "info"},
+    {"name": "the cut proceeds nearly unrestricted", "expected": "< 20% of cutting ticks gated", "measured": "5.556 percent", "verdict": "pass"}
   ]
 }

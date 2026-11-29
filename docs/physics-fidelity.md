@@ -1,9 +1,9 @@
 # Physical simulation fidelity — audit and plan
 
-Status: **Phase 0 (audit) and Phase 1 (measurement harness) complete.**
-No simulation behaviour was changed to produce this document. Everything below
-is either read out of the code, or measured with the harness that now ships in
-`tools/Gravemaskin.Experiments`.
+Status: **Phase 0 (audit), Phase 1 (measurement harness) and Phase 2A
+(force-gated removal) complete.** §1 is the pre-change baseline; §1.5 is the
+current state and what Phase 2A changed. Everything below is read out of the
+code or measured with the harness in `tools/Gravemaskin.Experiments`.
 
 Reproduce the numbers:
 
@@ -37,7 +37,7 @@ see §4.4 and §8.
 
 ---
 
-## 1. Measured baseline
+## 1. Measured baseline (before any model change)
 
 Machine: **U17 rig** (1 730 kg, three circuits 2 × 17.3 L/min @ 21.6 MPa +
 10.4 L/min @ 18.6 MPa, 0.07 m³ bucket). Simulation: fixed 60 Hz, BEPU2 with 4
@@ -59,7 +59,7 @@ substeps and 8 velocity iterations, 4 pinned threads. Host: Apple Silicon,
 | Ticks with demand > relief, clay dig | 5 / 451 (peak 26.6 MPa) | relief 21.6 MPa | near-stationary only |
 | Ticks with demand > relief, topsoil dig | 0 / 451 | — | never near stall |
 
-### 1.2 Soil
+### 1.2 Soil (pre-Phase 2A)
 
 | Observable | Topsoil | Clay |
 | --- | --- | --- |
@@ -102,9 +102,60 @@ allows **one 2048-triangle tile rebuild per tick** (`MeshSwapBudget`). A single
 tile is ~0.5–3 ms in Release. That is the existing budget, and it dominates the
 tail — not the physics.
 
-Determinism: the dig cycle run twice produces the same telemetry hash
-(`0xf3cf82aa14afd3ae`) over all 81 recorded columns, sampled every second tick.
-Same binary, same platform, same thread count.
+Determinism: the dig cycle run twice produces the same telemetry hash over all
+83 recorded columns, sampled every second tick. Same binary, same platform,
+same thread count. The hash changes whenever a model changes; the current value
+is in `docs/physics-baseline/summary.json`.
+
+---
+
+## 1.5 After Phase 2A (current)
+
+Same scenarios, same host, Phase 0/1 commit `495041d` versus the Phase 2A
+build. Soil reaction is now clamped by the implement's cutting capability, and
+the removed volume is gated by the same ratio.
+
+| Observable | Before (topsoil / clay) | After (topsoil / clay) |
+| --- | --- | --- |
+| Payload after the stroke | 43.9 / 43.4 kg | **46.9 / 66.4 kg** |
+| Peak FEE resistance *applied* | 4 497 / 10 992 N | **4 574 / 7 994 N** |
+| Peak static load pressure | 12.5 / 26.6 MPa | **11.3 / 18.4 MPa** |
+| Peak implement power | 3.6 / 7.5 kW | 3.3 / 4.6 kW |
+| Lowest column in probe region | 1.438 / 1.453 m | 1.442 / 1.572 m |
+| Cutting ticks force-gated | n/a | 5.6 % / **37.6 %** |
+| Minimum gate observed | n/a | 0.822 / **0.457** |
+| Peak cutting capability at the pose | n/a | 20.7 / 32.6 kN |
+| Mass conservation | 3.8e-11 / 7.0e-11 | 4.2e-11 / 4.3e-11 |
+| Small-bed tick median | 0.25 / 0.22 ms | **0.44 / 0.50 ms** |
+| Sandbox tick median (best of 3) | 0.64 ms | 0.56 ms |
+
+Three things to read out of that table, and one that is a negative result:
+
+1. **The force-accounting invariant now holds.** Applied reaction ≤ capability at
+   every sampled tick, in every material (the harness asserts it; the pre-fix
+   model exceeded the capability by 1.9× in a deep wet-sand cut).
+2. **The cut rate now responds to material.** 37.6 % of clay cutting ticks are
+   gated, 5.6 % in topsoil; the deepest gate in clay is 0.46, i.e. the machine
+   takes less than half the bite it asked for.
+3. **Clay's peak pressure fell below relief** (18.4 MPa vs 21.6) because the
+   reaction is no longer allowed to exceed what the cylinders can produce. The
+   "stall" event now means *force-limited*, and it fires in deep cohesive cuts
+   where it previously stayed silent.
+4. **Removal is still not blocked.** Gating the volume does not gate tool
+   *penetration*: the teeth are not colliders, so the arm keeps sinking into
+   soil it cannot shear while the bench stays high. The geometric cut depth in
+   clay therefore looks *larger*, not smaller, and total excavation over a
+   stroke is not reduced — only the rate is. The acceptance criterion "the U17
+   cannot complete the stroke in clay" is **not met, and should not have been
+   written**: §4.1's corrected capability numbers show this machine can
+   legitimately shear clay at these depths.
+
+Cost: the small dig bed roughly doubles (0.25 → 0.44 ms median) because a
+force-limited cut keeps the bucket in contact for more ticks, so terrain tiles
+are dirtied — and rebuilt — far more often. The sandbox is unchanged. This is
+the existing one-tile-per-tick rebuild budget showing up, and it is Phase 7
+work (dirty quantisation or `Tree.RefitAndRefine`), not a reason to keep the
+wrong force path.
 
 ---
 
@@ -120,8 +171,10 @@ input axis  →  deadband → x^1.7 → 100 ms valve lag        (Hydraulics.fs)
                           τ_max    = p_relief·A·arm       (Linkage.torqueCap)
             →  BEPU AngularAxisMotor (velocity servo + torque cap)
             →  rigid-body solve (4 substeps)
-DigTick:    edge sweep → carve bowl → payload / packets    (Sim.DigTick, Carve.bowl)
-            →  FEE resistance impulse at the cutting edge (Fee.resistanceAt)
+DigTick:    FEE demand → force gate (capability/demand)     (Fee.resistanceAt, Machine.AvailableForceAt)
+            →  carve the permitted fraction of the bite    (Carve.bowlFraction)
+            →  payload / spill packets
+            →  reaction impulse, clamped to capability     (Sim.DigTick)
             →  pour by mouth tilt                         (Machine.Retention/PourTick)
 Settle:     per-column repose / cohesive wedge CA         (Settle.tick)
 Contacts:   chassis box vs terrain mesh, μ = 0.45 for machine parts (Bepu.fs)
@@ -201,6 +254,13 @@ Surcharge is `× (1 + 0.5·fill)` (**G**). The force is applied at the cutting
 edge along `−v̂`, low-passed by `FeeSmoothing = 0.25` per tick (≈ 55 ms time
 constant at 60 Hz), and only while `depth > 0.02 m && |v| > 0.12 m/s`.
 
+Since Phase 2A the demand is compared with the force the implement cylinders
+can deliver at that pose and direction (`Machine.AvailableForceAt`: relief ×
+area × moment arm mapped through the linkage Jacobian, weakest joint wins). The
+applied reaction is clamped to that capability **including after smoothing**,
+and the removed fraction is gated by `capability / demand`. Both are recorded
+as `cut_available` and `cut_gate`.
+
 Depth is measured against the *bench ahead* of the edge:
 `d = max(surface(edge), surface(edge + 0.3·scale·v̂)) − edge.Y` (**E**: the
 0.3 m probe distance is arbitrary). Blade width is the full lip
@@ -209,8 +269,9 @@ Depth is measured against the *bench ahead* of the edge:
 ### 3.4 Removal and filling (`Soil/Carve.fs`, `Sim.DigTick`)
 
 The lip is carved as a swept bowl: each column under a sphere of radius
-`CutRadius` is lowered to the sphere's underside, in occupancy units, so the
-cut is proportional to the sweep rather than cell-quantised. Carved mass is
+`CutRadius` is lowered toward the sphere's underside by the force gate
+(fraction 1 when the machine has the force), in occupancy units, so the cut is
+proportional to the sweep rather than cell-quantised. Carved mass is
 exact (difference of cell scan masses) and lands in the ledger-neutral
 carve/payload/spill pipeline.
 
@@ -270,15 +331,23 @@ the velocity target from the physical force computation is exactly the
 distinction that matters here.
 *Fix belongs to Phase 3 but is independent and small.*
 
-**D2 — Removal is not force-gated.** `Sim.DigTick` carves whenever the edge is
-below the bench and moving, before any force is computed. The measured
-consequence is in §1.2: the bucket cuts **0.54 m deep in clay** — deeper than in
-topsoil — and the stroke completes even though the stick cylinder's static
-demand exceeds relief during it (5 of 451 samples, peak 26.6 MPa). The machine
-digs soil it cannot cut; the FEE force only decelerates the arm afterwards.
-This is the single largest fidelity gap: everything else (rake, adhesion,
-N-factors, slicing) is a correction on top of a removal rule that should not
-exist.
+**D2 — Removal and reaction were not tied to the machine's cutting force.**
+`Sim.DigTick` carved whenever the edge was below the bench and moving, before
+any force was computed, and then applied the FEE reaction at full demanded
+magnitude regardless of what the hydraulics could produce. Two separate errors:
+the removal rate ignored force, and the reaction could push the machine harder
+than the machine pushed the soil (measured at 1.9× capability in a deep wet-sand
+cut).
+
+Corrected reading of the original observation: the machine *can* legitimately
+shear clay at these depths. Its capability along the cut direction reaches
+**32 kN** at favourable poses, while the (already inflated) FEE demand at
+0.6 m in clay is 19.8 kN — and with published N-factors it would be 4.3 kN. The
+"digs soil it cannot cut" framing in the first version of this audit was wrong;
+it was an artefact of the overestimated cohesion term. What remains true is
+that the tool is never *blocked* by soil it cannot shear, because penetration
+is governed by collision, not by soil strength (see the Phase 2A result in
+§1.5).
 
 **D3 — Full blade width is assumed for every cut.** `Fee.resistance` and the
 bowl cut use `m.CutWidth` regardless of engagement. A corner cut, a partially
@@ -424,30 +493,54 @@ which is visible and affects how much a trench can hold before failing.
 Ordered by (evidence × leverage) ÷ risk. Each phase states what changes, the
 acceptance tests, and when to stop.
 
-### Phase 2A — Force-gated removal (highest leverage, do first)
+### Phase 2A — Force-gated removal — **IMPLEMENTED**, with a revised criterion
 
-**Phenomenon.** A cylinder that cannot overcome the soil's failure force does
-not cut. Today the bucket cuts regardless and the force merely decelerates it.
+**Phenomenon.** A reaction force cannot exceed the force the tool applies, and
+a cut should take longer in material the machine can barely shear.
 
-**Change.** Make the carve budget a function of available cutting force:
-compute the FEE demand for the *proposed* removal, compare it with the force the
-active cylinders can deliver at that pose (from `Linkage.torqueCap` mapped
-through the Jacobian to the edge), and remove only the fraction the machine can
-actually shear. Keep the ledger exact: partial removal by mass, not by carving a
-smaller bowl.
+**What was built.**
+- `Machine.AvailableForceAt(point, direction)`: relief × area × moment arm per
+  joint, mapped through the linkage Jacobian to the tool; the weakest joint
+  wins; joints locked against a stroke stop are skipped (the stop carries the
+  reaction, the rest of the chain still pushes). Pure statics — no gravity
+  assist, inertia or track anchorage.
+- `Sim.DigTick` computes the FEE demand first, gates the carved fraction by
+  `capability / demand`, and clamps the applied reaction to capability
+  *after* the smoothing lag.
+- `Carve.bowlFraction` / `Soil.carveBowlFraction` take a fraction of the bite
+  without changing the ledger accounting.
+- The `HydraulicStall` event now also fires when the gate is below 0.75, so a
+  force-limited cut reports a stall while the linkage is still creeping.
 
-**Acceptance.**
-- Clay at 0.4 m depth: the U17 cannot complete the stroke; achieved depth stalls
-  below `d_max(relief, geometry)`.
-- Topsoil at the same depth: the stroke completes (the existing DigTests
-  contract stays green).
-- `cut_force` peak ≤ available edge force + 10 % at all times (new check).
-- Mass conservation unchanged (< 1e-9).
-- No change to step cost beyond ±10 % p95.
+**Acceptance, as measured (§1.5).**
+- Applied reaction ≤ capability at every sampled tick — **met** (harness check;
+  the pre-fix model exceeded it by 1.9× in deep wet sand).
+- Clay is force-limited for a large share of the stroke, topsoil is not —
+  **met** (37.6 % vs 5.6 % of cutting ticks gated; minimum gate 0.46 vs 0.82).
+- Buckets still fill; mass conservation unchanged; determinism holds —
+  **met**.
+- "Clay at 0.4 m: the U17 cannot complete the stroke" — **NOT MET, and the
+  criterion was wrong**. The machine's capability is 32 kN at favourable poses
+  against a 19.8 kN (inflated) clay demand at 0.6 m, so it can legitimately cut
+  clay. The criterion came from §1's overestimated cohesion term, not physics.
+- "No change to step cost beyond ±10 % p95" — **not met on the small dig bed**
+  (median 0.25 → 0.44 ms; p95 unchanged). Cause: a force-limited cut keeps the
+  bucket in contact longer, so tiles are dirtied and rebuilt more often. The
+  sandbox is unchanged (0.64 → 0.56 ms best-of-3).
 
-**Stop if** the gating requires per-tick iterative solves that blow the p95
-budget; fall back to a 2-tick lag with an explicit "cutting" state machine and
-record that as a limitation.
+**What this does not do (measured, not assumed).** Gating the *volume* does not
+gate *penetration*. The teeth are not colliders, so the arm keeps sinking into
+soil it cannot shear; the geometric cut depth grows while the bench stays high,
+and total excavation over a stroke is not reduced — only its rate. To make the
+tool actually blocked, the cutting edge needs a contact patch (a small collider
+behind the teeth, or an analytic one-sided contact against the heightfield),
+which is now part of Phase 2B's entry condition.
+
+**Revised order.** Phase 2B (real N-factors) is next, because the folded
+constants are a larger error than the missing edge contact: they mis-state
+demand by 2.4–4.4× and by a *different factor per material*, and every force
+decision downstream (including this gate) inherits that. Then the edge contact,
+then bucket filling.
 
 ### Phase 2B — Real N-factors, rake, slicing, adhesion
 

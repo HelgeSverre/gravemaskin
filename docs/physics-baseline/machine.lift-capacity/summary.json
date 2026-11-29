@@ -4,10 +4,11 @@
   "notes": "Boom up from the settled pose while a downward load at the cutting edge ramps at 200 N/tick (12 kN/s). The tip height rises, then stops rising once the required tip force exceeds boom torque ÷ tip moment arm. The plateau load is the measured capacity at this geometry — not a spec value.",
   "seed": 12345,
   "ticks": 780,
+  "timingRepetitions": 1,
   "sampleEvery": 1,
   "samples": 780,
-  "telemetryHash": "0x0eb51a16348dd34c",
-  "stepMs": {"mean": 0.266436, "median": 0.258333, "p95": 0.33175, "max": 0.911667},
+  "telemetryHash": "0xd8572fe8c00866dc",
+  "stepMs": {"mean": 0.263025, "median": 0.258208, "p95": 0.323583, "max": 1.022917},
   "allocBytes": {"median": 0, "max": 0},
   "checks": [
     {"name": "arm lifts before the load builds", "expected": "peak tip height > start + 0.2 m", "measured": "0.3184 -> peak 2.045 -> -0.1309 m", "verdict": "pass"},

@@ -168,3 +168,35 @@ changed is that it is now measurable.
   assumed engaged; contact and FEE resistance can double-count at a face; and
   the folded N-factors over-predict clay by ~4× while under-predicting gravel
   at steep rake. Repose slopes run 7–12° too steep for cohesive soils.
+
+## 2026-11-29 — Phase 2A: soil reaction clamped to cutting capability
+
+Removal was kinematic and the FEE reaction was applied at its full demanded
+magnitude whatever the hydraulics could produce. Both are now tied to the
+machine's capability at the pose:
+
+- `Machine.AvailableForceAt` maps relief × area × moment arm through the
+  linkage Jacobian to the tool and takes the weakest joint. Joints locked
+  against a stroke stop are skipped rather than counted as zero-capacity, or a
+  fully curled bucket would report an inability to push at all.
+- `Sim.DigTick` computes demand first, gates the carved fraction by
+  `capability / demand`, and clamps the applied (smoothed) reaction to
+  capability. `HydraulicStall` also fires when the gate is below 0.75, so a
+  force-limited cut is audible while the linkage still creeps.
+- Measured: reaction ≤ capability at every sampled tick (pre-fix it exceeded it
+  by 1.9x in deep wet sand); clay is gated on 37.6% of cutting ticks vs 5.6% in
+  topsoil; both buckets still fill; conservation and determinism unchanged.
+
+Two things this corrected in the audit:
+
+1. The claim "the machine digs soil it cannot cut" was wrong. Capability along
+   the cut direction reaches ~32 kN at favourable poses; clay demand at 0.6 m is
+   19.8 kN with the folded constants and 4.3 kN with published N-factors. The
+   original observation came from the overestimated cohesion term.
+2. Gating the removed volume does not gate tool penetration (the teeth are not
+   colliders), so total excavation per stroke is not reduced — only the rate.
+   Blocking the tool needs a cutting-edge contact; that is now part of Phase 2B.
+
+Cost: the small dig bed's median tick roughly doubles (0.25 → 0.44 ms) because a
+force-limited cut keeps the bucket in contact, so terrain tiles are rebuilt far
+more often. The sandbox is unchanged (0.56 ms best-of-3). Filed as Phase 7.
