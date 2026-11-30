@@ -7,17 +7,17 @@
   "timingRepetitions": 1,
   "sampleEvery": 2,
   "samples": 451,
-  "telemetryHash": "0x1dc5cd6212e2b986",
-  "stepMs": {"mean": 0.446981, "median": 0.211625, "p95": 2.307958, "max": 6.680333},
+  "telemetryHash": "0x9ee2a59d45b8e0f5",
+  "stepMs": {"mean": 0.314261, "median": 0.206083, "p95": 0.681459, "max": 4.964125},
   "allocBytes": {"median": 0, "max": 584},
   "checks": [
-    {"name": "bucket fills", "expected": "> 20 kg", "measured": "34.34 kg", "verdict": "pass"},
-    {"name": "soil resists the cut", "expected": "peak FEE force > 0", "measured": "2869 N", "verdict": "pass"},
-    {"name": "mass is conserved end-to-end", "expected": "< 1e-6 relative", "measured": "2.96E-011", "verdict": "pass"},
+    {"name": "bucket fills", "expected": "> 20 kg", "measured": "53.85 kg", "verdict": "pass"},
+    {"name": "soil resists the cut", "expected": "peak FEE force > 0", "measured": "3847 N", "verdict": "pass"},
+    {"name": "mass is conserved end-to-end", "expected": "< 1e-6 relative", "measured": "5.74E-011", "verdict": "pass"},
     {"name": "soil reaction never exceeds available cutting force", "expected": "<= 1 N overshoot", "measured": "0 N", "verdict": "pass"},
-    {"name": "lowest column in probe region", "expected": "start was 2.0 m", "measured": "1.411 m", "verdict": "info"},
+    {"name": "lowest column in probe region", "expected": "start was 2.0 m", "measured": "1.436 m", "verdict": "info"},
     {"name": "mean force gate while cutting", "expected": "1 = unrestricted", "measured": "1", "verdict": "info"},
     {"name": "the machine is not force-limited here", "expected": "< 20% of cutting ticks gated", "measured": "0 percent", "verdict": "pass"},
-    {"name": "peak reaction / capability", "expected": "1.0 would mean saturated", "measured": "0.4222", "verdict": "info"}
+    {"name": "peak reaction / capability", "expected": "1.0 would mean saturated", "measured": "0.6641", "verdict": "info"}
   ]
 }

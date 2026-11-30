@@ -286,9 +286,7 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
             let depth = max surface surfaceAhead - edge.Y
             let speed = edgeVelocity.Length()
             let mutable targetForce = Vector3.Zero
-            let capacity = m.Rig.BucketCapacityKg
-            // Per-tick masses are tuned for the U17's 70 kg bucket.
-            let loadScale = capacity / Tuning.BucketCapacityKg
+            let bucketVolume = m.Rig.BucketVolumeM3
             let pieceMass = Tuning.SpillClumpKg * float (scale * scale)
             let cutting = depth > 0.02f && speed > Tuning.CutMinSpeed
             lastCutDepth <- if cutting then depth else 0.0f
@@ -305,7 +303,13 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
                 lastSoilSample <- struct (matByte, compByte, moistByte)
 
                 let lip = m.LipAxis
-                let fill = float32 (m.BucketLoadKg / capacity)
+                // How full the bowl is, by volume: the fill fraction that
+                // controls both capture and the surcharge proxy.
+                let fill =
+                    if bucketVolume > 0.0 then
+                        float32 (m.LoadedVolume / bucketVolume)
+                    else
+                        0.0f
 
                 // --- force gate ---------------------------------------------
                 // What the soil resists, and what the cylinders could push
@@ -366,13 +370,26 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
                 // Otherwise the shell back-drags: the carve still churns
                 // the ground, but everything berms at the edge instead of
                 // teleporting into the payload.
-                let mouthLeads =
-                    Vector3.Dot(edgeVelocity, m.MouthDirection) > speed * Tuning.MouthLeadFraction
+                //
+                // Capture is the share of the swept soil the mouth actually
+                // swallows: zero at the lead threshold, one when the lip
+                // faces straight into the cut, tapering as the bowl fills
+                // (a heaped bowl sheds what it cannot hold). There is no
+                // per-tick kilogram budget any more — the sweep sets the
+                // rate, and volume sets the limit.
+                let lead =
+                    if speed > 1.0e-4f then
+                        let along = Vector3.Dot(edgeVelocity, m.MouthDirection) / speed
 
-                // Soil shears over the lip at a finite rate; one budget
-                // across all materials per tick.
-                let mutable fillBudget =
-                    if mouthLeads then Tuning.BucketFillPerTick * loadScale else 0.0
+                        Math.Clamp(
+                            (along - Tuning.MouthLeadFraction) / (1.0f - Tuning.MouthLeadFraction),
+                            0.0f,
+                            1.0f
+                        )
+                    else
+                        0.0f
+
+                let capture = lead * MathF.Max(0.0f, 1.0f - fill)
 
                 if removed > 0.0 then
                     events.Add DigStarted
@@ -391,12 +408,8 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
                     for materialIndex in 0 .. MaterialCount - 1 do
                         if carveScratch.[materialIndex] > 0.0 then
                             let absorbed =
-                                if fillBudget > 0.0 then
-                                    let taken =
-                                        m.TryAbsorb(min carveScratch.[materialIndex] fillBudget, materialIndex)
-
-                                    fillBudget <- fillBudget - taken
-                                    taken
+                                if capture > 0.0f then
+                                    m.TryAbsorb(carveScratch.[materialIndex] * float capture, materialIndex)
                                 else
                                     0.0
 
@@ -890,7 +903,7 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
             sample.SoilCompaction <- float32 compByte
             sample.SoilMoisture <- float32 moistByte
             sample.PayloadKg <- float32 m.BucketLoadKg
-            sample.PayloadCapacityKg <- float32 rig.BucketCapacityKg
+            sample.PayloadCapacityKg <- float32 m.PayloadCapacityKg
             sample.AirborneKg <- float32 clumps.TotalMass
             sample.SpillPendingKg <- float32 (Array.sum spillPending)
             sample.SurfaceAtTip <- surfaceHeight edge.X edge.Z

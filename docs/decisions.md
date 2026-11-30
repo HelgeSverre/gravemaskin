@@ -238,3 +238,30 @@ the published gravity term and so reported the folded model's error as
 
 Cost: no regression. Sandbox 0.547 ms median (best of 3) vs 0.557 after 2A and
 0.635 before; 0 B allocation.
+
+## 2026-11-30 — Phase 2C: the bucket holds a volume, and capture follows the sweep
+
+Bucket capacity was a hardcoded 70 kg for every material and the fill rate a
+constant 1.2 kg/tick. Both are gone:
+
+- `MachineRig.BucketVolumeM3` (0.04 m³ U17, 1.19 m³ Cat 320, both from published
+  bucket sizes) replaces `BucketCapacityKg`. Payload volume is
+  sum(mass / looseDensity), so the same bowl holds more sand than topsoil and
+  nothing has to be retuned per material. `PayloadCapacityKg` is reported for
+  the material actually carried, so the HUD fraction is honest.
+- Capture is swept mass x mouth lead x (1 - fill). The sweep sets the rate and
+  the volume sets the limit; a heap sheds what it cannot hold.
+- Retention and pour release work on fill fraction, not mass.
+
+Measured: topsoil 44.8 kg and clay 53.8 kg, both exactly their bowl volume
+(fill 1.00) where the old model gave 65.8 and 34.3 kg against a flat 70 kg cap.
+Cat 320 loads 754 kg (57%) of its 1.19 m³ bowl in one stroke. Sandbox tick
+0.537 ms median, 0 B allocation.
+
+Two remaining approximations, now explicit and next in line:
+- Retention is material-independent (fixed mouth-tilt ramp), so sand and clay
+  pour at the same angle.
+- The surcharge multiplier (1 + 0.5*fill) is the last tuned coefficient in the
+  cutting path, and it is what now lets a heaped bowl push a deep wet-sand cut
+  over relief. Replacing it with N_q*Q from the spoil ahead of the blade is the
+  next cutting improvement.

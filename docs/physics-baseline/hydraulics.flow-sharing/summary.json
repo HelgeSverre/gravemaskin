@@ -7,8 +7,8 @@
   "timingRepetitions": 1,
   "sampleEvery": 1,
   "samples": 360,
-  "telemetryHash": "0xfb72f6a8e5c73544",
-  "stepMs": {"mean": 0.298139, "median": 0.279, "p95": 0.417291, "max": 1.201041},
+  "telemetryHash": "0x743d9376b4ae0e74",
+  "stepMs": {"mean": 0.254868, "median": 0.252375, "p95": 0.290209, "max": 0.396417},
   "allocBytes": {"median": 0, "max": 0},
   "checks": [
     {"name": "shared functions are throttled", "expected": "boom and bucket scales ≈ 0.5", "measured": "boom 0.5, bucket 0.5", "verdict": "pass"},

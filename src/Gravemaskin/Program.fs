@@ -650,7 +650,7 @@ let main args =
                 margin + line,
                 70.0f * uiScale,
                 5.0f * uiScale,
-                float32 (m.BucketLoadKg / m.Rig.BucketCapacityKg),
+                float32 (m.BucketLoadKg / max m.PayloadCapacityKg 1.0),
                 orange
             )
 

@@ -103,7 +103,11 @@ let ``the cat 320 fills its own bucket, not a mini's`` () =
     TestKit.stepAll 90 (inp -1.0f 0.0f 0.0f 0.0f) world |> ignore
     TestKit.stepAll 120 (inp 0.0f -1.0f 0.0f 0.0f) world |> ignore
     TestKit.stepAll 180 (inp 0.0f -0.5f -1.0f 0.0f) world |> ignore
-    Assert.True(machine.BucketLoadKg > 800.0, $"a 320 stroke should load most of 1600 kg: {machine.BucketLoadKg}")
+    // Capacity is now the published 1.19 m³ bowl at the material's loose
+    // density (~1330 kg of topsoil), not a hardcoded 1600 kg. One stroke
+    // should load a substantial majority of the bowl.
+    let fill = machine.BucketLoadKg / machine.PayloadCapacityKg
+    Assert.True(fill > 0.5, $"a 320 stroke should load most of its bowl: {machine.BucketLoadKg} kg ({fill})")
     Assert.True(TestKit.conservationError world < 1e-6, $"error {TestKit.conservationError world}")
 
 // ---- gravity empties the bucket, not a joint angle ----
@@ -119,7 +123,11 @@ let ``the load stays in a mouth-up bucket and runs out when the mouth turns down
     TestKit.stepAll 240 (inp 0.0f 0.0f -1.0f 0.0f) world |> ignore
     Assert.True(machine.MouthDirection.Y > 0.5f, $"mouth should face up: {machine.MouthDirection.Y}")
     Assert.Equal(1.0f, machine.Retention)
-    machine.TryAbsorb(60.0, 0) |> ignore
+    // The bowl holds a volume, so a topsoil load is its geometric capacity
+    // (0.04 m³ at ~1120 kg/m³ loose), not an arbitrary 60 kg.
+    let loaded = machine.TryAbsorb(1000.0, 0)
+    Assert.True(loaded > 30.0, $"a full bowl should take a real load: {loaded} kg")
+    Assert.True(abs (machine.LoadedVolume - Tuning.u17Rig.BucketVolumeM3) < 1e-6, "the bowl should be volumetrically full")
 
     for _ in 1..120 do
         Assert.True((machine.PourTick false).IsNone, "a mouth-up bucket must hold its load")
@@ -135,11 +143,54 @@ let ``the load stays in a mouth-up bucket and runs out when the mouth turns down
         ticks <- ticks + 1
 
     Assert.True(machine.BucketLoadKg <= 1e-6, "an upended bucket empties")
-    Assert.InRange(ticks, 40, 80) // 60 kg at 1.2 kg/tick
+
+    // Pour rate is the rig's kg/tick figure, so the expected duration follows
+    // the (density-derived) load rather than a hardcoded 60 kg.
+    let expected = int (loaded / Tuning.u17Rig.DumpRatePerTick)
+    Assert.InRange(ticks, expected - 10, expected + 15)
 
     // Teeth below the bench: the bank holds the load whatever the tilt.
     machine.TryAbsorb(30.0, 0) |> ignore
     Assert.True((machine.PourTick true).IsNone)
+
+[<Fact>]
+let ``the bowl's limit is volume, so sand outweighs topsoil`` () =
+    // Phase 2C: capacity is the published bowl volume, not a kilogram figure.
+    // The same bowl therefore holds more sand than topsoil, by density.
+    let world = Sim.createWorld TestKit.defaultSeed
+    use _ = world
+    let machine = world.SpawnMachine(Vector3.Zero)
+    TestKit.stepAll 60 InputFrame.empty world |> ignore
+    let volume = Tuning.u17Rig.BucketVolumeM3
+
+    let sand = machine.TryAbsorb(1000.0, int (Volume.byteOfMaterial DrySand))
+    let sandVolume = machine.LoadedVolume
+    Assert.True(abs (sandVolume - volume) < 1e-6, $"sand should fill the bowl: {sandVolume} / {volume} m³")
+
+    // A second material cannot get in: the bowl is full.
+    let topsoil = machine.TryAbsorb(1000.0, int (Volume.byteOfMaterial Topsoil))
+    Assert.Equal(0.0, topsoil)
+
+    let world2 = Sim.createWorld TestKit.defaultSeed
+    use _ = world2
+    let machine2 = world2.SpawnMachine(Vector3.Zero)
+    TestKit.stepAll 60 InputFrame.empty world2 |> ignore
+    let soil = machine2.TryAbsorb(1000.0, int (Volume.byteOfMaterial Topsoil))
+
+    Assert.True(sand > soil, $"sand ({sand} kg) should outweigh topsoil ({soil} kg) in the same bowl")
+    Assert.True(abs (machine2.LoadedVolume - volume) < 1e-6, "topsoil should also fill the bowl")
+
+[<Fact>]
+let ``an empty bowl reports the capacity of what it is carrying`` () =
+    let world = Sim.createWorld TestKit.defaultSeed
+    use _ = world
+    let machine = world.SpawnMachine(Vector3.Zero)
+    TestKit.stepAll 60 InputFrame.empty world |> ignore
+    machine.TryAbsorb(1000.0, int (Volume.byteOfMaterial DrySand)) |> ignore
+
+    let props = Volume.looseDensity(Tuning.soil DrySand)
+    let expected = Tuning.u17Rig.BucketVolumeM3 * float (props / 1.0f<kg/m^3>)
+    Assert.True(abs (machine.PayloadCapacityKg - expected) < 1e-6, $"{machine.PayloadCapacityKg} vs {expected}")
 
 // ---- world edge, heading ----
 

@@ -1,8 +1,8 @@
 # Physical simulation fidelity — audit and plan
 
-Status: **Phase 0 (audit), Phase 1 (measurement harness), Phase 2A
-(force-gated removal) and Phase 2B (trial-wedge cutting model) complete.**
-§1 is the pre-change baseline; §1.5 and §1.6 record what 2A and 2B changed. Everything below is read out of the
+Status: **Phase 0 (audit), Phase 1 (harness), Phase 2A (force-gated
+removal), Phase 2B (trial-wedge cutting) and Phase 2C (geometric bucket fill)
+complete.** §1 is the pre-change baseline; §1.5–§1.7 record each phase. Everything below is read out of the
 code or measured with the harness in `tools/Gravemaskin.Experiments`.
 
 Reproduce the numbers:
@@ -161,7 +161,7 @@ wrong force path.
 
 ---
 
-## 1.6 After Phase 2B (current)
+## 1.6 After Phase 2B (superseded by §1.7)
 
 The folded N-factors are gone. Cutting force now comes from the static
 equilibrium of a flat-ground failure wedge, minimised over the failure-plane
@@ -203,6 +203,52 @@ Read this as three findings and one open problem:
 Cost: no regression. The wedge solve is ~30 small 2-D evaluations per cutting
 tick; the sandbox is 0.547 ms median (was 0.557 after 2A, 0.635 before).
 Allocation stays at 0 B.
+
+---
+
+## 1.7 After Phase 2C (current)
+
+Bucket capacity is now the published bowl volume, and capture follows the
+swept soil instead of a constant kilogram-per-tick budget.
+
+| Observable | 2B (topsoil / clay) | 2C (topsoil / clay) |
+| --- | --- | --- |
+| Payload at the end of the stroke | 65.8 / 34.3 kg | **44.8 / 53.8 kg** |
+| Reported capacity | 70 / 70 kg (constant) | **44.8 / 53.8 kg** (0.04 m³ × loose density) |
+| Fill fraction | 0.94 / 0.49 | **1.00 / 1.00** |
+| Lowest column in probe region | 1.333 / 1.367 m | 1.333 / 1.297 m |
+| Peak applied resistance | 2 784 / 2 869 N | 4 453 / 3 847 N |
+| Sandbox tick, median (best of 3) | 0.55 ms | 0.54 ms |
+
+What changed and why it matters:
+
+1. **The bowl's limit is volume.** 0.04 m³ (U17, **S**) and 1.19 m³ (Cat 320,
+   **S**) at the material's loose density. The same bowl therefore holds 44.8 kg
+   of topsoil and 53.8 kg of clay — and 50+ kg of sand — instead of a hardcoded
+   70 kg for everything. `PayloadCapacityKg` is now derived per material, so
+   the HUD fraction means "how full is this bowl".
+2. **Capture follows the sweep.** The `1.2 kg/tick` budget is gone. Each tick
+   captures `swept mass × lead × (1 − fill)`, where `lead` is how directly the
+   mouth faces the motion (0 at the 0.15 threshold, 1 straight on) and the
+   fill taper is the heaped bowl shedding what it cannot hold. The rate is now
+   set by how fast the operator actually cuts.
+3. Both materials now fill their bowl completely in one stroke (measured
+   1.00 fill fraction). That is the correct qualitative outcome, and it means
+   the *stroke geometry* — how deep the arm can reach before the shell
+   contacts — is what limits production, not an arbitrary fill rate.
+
+Still hand-tuned in the fill path, and now the largest remaining approximation
+here:
+
+- **Retention is material-independent.** `PourFullTilt`/`PourEmptyTilt` are a
+  fixed ramp on the mouth normal's world Y, so dry sand and wet clay pour at
+  the same angle. A material term belongs here (repose + cohesion), but the
+  honest version needs a bowl-geometry argument, not another tilt constant.
+- **Surcharge is a multiplier.** `1 + 0.5·fill` stands in for N_q. It is now
+  visible: a heaped bowl can push a deep wet-sand cut over relief late in the
+  stroke, so this one coefficient drives the last remaining stall in the game.
+  Replacing it with `N_q·Q` measured from the spoil ahead of the blade is the
+  next cutting improvement.
 
 ---
 
@@ -334,11 +380,14 @@ proportional to the sweep rather than cell-quantised. Carved mass is
 exact (difference of cell scan masses) and lands in the ledger-neutral
 carve/payload/spill pipeline.
 
-Capture into the payload is gated twice: the mouth must lead the motion
-(`dot(v, mouthNormal) > 0.15·|v|`, **G**) and the fill rate is capped at
-1.2 kg/tick × capacity scale (**G**). Retention is a linear function of the
-mouth normal's world Y between −0.20 and +0.30 (**G**); pour rate is
-`DumpRatePerTick · (0.3 + 0.7·(1 − retention))` (**G**).
+Capture into the payload is gated by the mouth's lead and the bowl's remaining
+volume: `captured = swept × lead × (1 − fill)`, where
+`lead = clamp((v̂·mouthNormal − 0.15)/(1 − 0.15), 0, 1)` and `fill` is
+`LoadedVolume / BucketVolumeM3`. Capacity is the published bowl volume at the
+material's loose density; there is no per-tick mass budget. Retention is a
+linear function of the mouth normal's world Y between −0.20 and +0.30 (**G**,
+material-independent — the largest remaining approximation in this path); pour
+rate is `DumpRatePerTick · (0.3 + 0.7·(1 − retention))` (**G**).
 
 ### 3.5 Tracks (`Machine.Step`, track block)
 
@@ -670,31 +719,42 @@ are the ones not yet modelled: bucket side friction, the weight of the spoil
 being lifted, tooth bluntness and buried rock. Those are physical, measurable
 and next — not multipliers.
 
-### Phase 2C — Bucket filling, retention and discharge
+### Phase 2C — Bucket filling and volume — **IMPLEMENTED (capacity + capture)**
 
-**Phenomenon.** A bucket holds what its geometry and the material's friction can
-hold, and loses it when the mouth tips past the material's angle of repose.
+**What was built.**
+- `MachineRig.BucketVolumeM3` replaces `BucketCapacityKg`: 0.04 m³ (U17, **S**)
+  and 1.19 m³ (Cat 320, **S**). Payload volume is tracked as
+  `Σ mass / looseDensity`, so capacity is geometric and material-dependent.
+- Capture is `swept × lead × (1 − fill)`, with `lead` the mouth's alignment
+  with the cut. The fixed `1.2 kg/tick` budget is gone: the sweep sets the rate
+  and volume sets the limit.
+- Retention and pour release now work on fill fraction rather than mass, so a
+  full bowl of sand and a full bowl of clay behave identically in *volume*
+  terms while differing in weight.
+- `PayloadCapacityKg` is derived per material for the HUD, telemetry and
+  snapshots, so "how full" is honest.
 
-**Change.** Replace the fill-rate cap and the mouth-tilt retention ramp with
-geometry: the engaged bowl volume, the displaced-soil trajectory, retention as
-a function of mouth orientation *and* material friction/cohesion, and discharge
-as a granular flow whose rate falls as the heap empties. Fix D7 (per-class
-rates) by deriving rates from geometry and gravity rather than scaling the
-U17's tuned numbers.
+**Acceptance, as measured (§1.7).**
+- Both materials fill the bowl completely in one stroke (fill fraction 1.00
+  for topsoil and clay) — **met**.
+- The same bowl holds more sand than topsoil, by density — **met** (asserted
+  in `SiteTests`; 0.04 m³ of sand vs topsoil differ by ~28 %).
+- A full bowl takes no more of any material — **met**.
+- Pour empties the bowl and the duration follows the load — **met**.
+- Cat 320: one stroke fills 57 % of its 1.19 m³ bowl (measured 754 kg) —
+  reported as a baseline; no published fill rate exists to compare against.
+- "Fill mass within 25 % of swept volume × loose density" — **not asserted
+  directly**. The measurable version of it is "the bowl reaches its volume",
+  which is what the tests check; the share of the sweep that ends up inside the
+  bowl (`lead × (1 − fill)`) is still a model, not a measurement.
 
-**Acceptance.**
-- Fill mass for a given sweep is within 25 % of the geometry's swept volume ×
-  loose density, for all six materials.
-- A full bucket holds its load at any mouth angle above repose and loses it
-  below, per material (sand rushes out, clay hangs).
-- Pour rate falls monotonically as the bucket empties; the total poured mass
-  equals the payload to 1e-9.
-- Cat 320 fill and dump timing is plausible for a 1.19 m³ bucket (report the
-  measured numbers as a baseline; no published figure).
-
-**Stop if** geometry-derived fill cannot be reconciled with the existing ledger
-without a new representation; then keep the scalar payload and document the
-geometry as an *estimate* used only for rates.
+**Not done, deliberately.**
+- **Retention is still material-independent.** Sand and clay pour at the same
+  mouth angle. Fixing it needs a bowl-geometry argument (free surface vs rim),
+  not a fourth tilt constant; that is the next fill increment.
+- **Discharge is a rate, not granular flow.** `DumpRatePerTick` is per rig and
+  in kg, so heavy sand empties faster by weight than clay at the same rate.
+  Physical discharge would follow the material and the remaining heap.
 
 ### Phase 3 — Lumped-parameter hydraulics
 

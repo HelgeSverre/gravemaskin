@@ -515,22 +515,55 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
 
     member _.BucketLoadKg = Array.sum bucketLoad
 
+    /// Loose density (kg/m³) of one material, unit-stripped for arithmetic.
+    static member private LooseDensity(materialIndex: int) =
+        let props = Tuning.soil (Volume.materialOfByte (byte materialIndex))
+        float (Volume.looseDensity props / 1.0f<kg/m^3>)
+
+    /// Payload volume (m³) at each material's loose density. The bucket's
+    /// real limit is volume, not mass: the same bowl holds more sand than
+    /// topsoil, and that falls out of the densities rather than a tuned
+    /// kilogram figure.
+    member this.LoadedVolume =
+        let mutable total = 0.0
+
+        for i in 0 .. MaterialCount - 1 do
+            if bucketLoad.[i] > 0.0 then
+                total <- total + bucketLoad.[i] / Machine.LooseDensity i
+
+        total
+
+    /// The material that dominates the payload (0 when empty).
+    member _.DominantMaterialIndex =
+        let mutable best = 0
+
+        for i in 1 .. MaterialCount - 1 do
+            if bucketLoad.[i] > bucketLoad.[best] then
+                best <- i
+
+        best
+
+    /// Mass a full bowl holds of the material it is carrying: the bowl's
+    /// volume at that material's loose density.
+    member this.PayloadCapacityKg =
+        rig.BucketVolumeM3 * Machine.LooseDensity this.DominantMaterialIndex
+
     /// Absorb up to the remaining capacity; returns what was taken (kg).
     /// Negative mass gives load back (a revert), bounded by what's loaded —
     /// the old early-return on a full bucket silently dropped reverts and
     /// double-counted the mass.
-    member _.TryAbsorb(mass: float, materialIndex: int) =
+    member this.TryAbsorb(mass: float, materialIndex: int) =
         if mass < 0.0 then
             let returned = min -mass bucketLoad.[materialIndex]
             bucketLoad.[materialIndex] <- bucketLoad.[materialIndex] - returned
             -returned
         else
-            let space = rig.BucketCapacityKg - Array.sum bucketLoad
+            let space = max 0.0 (rig.BucketVolumeM3 - this.LoadedVolume)
 
             if space <= 0.0 then
                 0.0
             else
-                let taken = min mass space
+                let taken = min mass (space * Machine.LooseDensity materialIndex)
                 bucketLoad.[materialIndex] <- bucketLoad.[materialIndex] + taken
                 taken
 
@@ -548,29 +581,36 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
     /// its tilt. `held` = the teeth are in the ground, where the bank keeps
     /// the load in. Returns (kg, materialIndex) released, or ValueNone.
     member this.PourTick(held: bool) =
-        let total = Array.sum bucketLoad
-
-        if held || total <= 1e-6 then
+        if held then
             ValueNone
         else
-            let retention = this.Retention
-            let excess = total - float retention * rig.BucketCapacityKg
+            let loaded = this.LoadedVolume
 
-            if excess <= 1e-6 then
+            if loaded <= 1.0e-9 then
                 ValueNone
             else
-                // Release the heaviest material first (close enough to pouring).
-                let mutable best = 0
+                let retention = this.Retention
+                let excessVolume = loaded - float retention * rig.BucketVolumeM3
 
-                for i in 1 .. MaterialCount - 1 do
-                    if bucketLoad.[i] > bucketLoad.[best] then
-                        best <- i
+                if excessVolume <= 1.0e-9 then
+                    ValueNone
+                else
+                    // Release the heaviest material first (close enough to pouring).
+                    let mutable best = 0
 
-                // A tipping bowl dribbles; an upended one dumps.
-                let rate = rig.DumpRatePerTick * float (0.3f + 0.7f * (1.0f - retention))
-                let released = min (min rate excess) bucketLoad.[best]
-                bucketLoad.[best] <- bucketLoad.[best] - released
-                ValueSome(struct (released, best))
+                    for i in 1 .. MaterialCount - 1 do
+                        if bucketLoad.[i] > bucketLoad.[best] then
+                            best <- i
+
+                    // A tipping bowl dribbles; an upended one dumps.
+                    let rate = rig.DumpRatePerTick * float (0.3f + 0.7f * (1.0f - retention))
+
+                    let excess =
+                        excessVolume * Machine.LooseDensity best
+
+                    let released = min (min rate excess) bucketLoad.[best]
+                    bucketLoad.[best] <- bucketLoad.[best] - released
+                    ValueSome(struct (released, best))
 
     /// Push the payload mass into the bucket body's inertia (change-guarded).
     member _.RefreshLoadInertia() =
@@ -806,15 +846,11 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
         snapshot.MachineScale <- scale
         snapshot.MachineName <- rig.Spec.Name
         snapshot.PayloadKg <- float32 (Array.sum bucketLoad)
-        snapshot.PayloadCapacityKg <- float32 rig.BucketCapacityKg
-        // Dominant material colors the heap.
-        let mutable best = 0
-
-        for i in 1 .. MaterialCount - 1 do
-            if bucketLoad.[i] > bucketLoad.[best] then
-                best <- i
-
-        snapshot.PayloadMaterial <- byte best
+        // Dominant material colors the heap and sets the reported capacity,
+        // so the HUD fraction means "how full is this bowl", not "how close
+        // to a hardcoded kilogram figure".
+        snapshot.PayloadMaterial <- byte this.DominantMaterialIndex
+        snapshot.PayloadCapacityKg <- float32 this.PayloadCapacityKg
 
         for i in 0 .. parts.Length - 1 do
             let bodyRef = simulation.Bodies.[parts.[i]]

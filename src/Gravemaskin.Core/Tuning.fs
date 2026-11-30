@@ -172,7 +172,8 @@ module Tuning =
           Masses = 860.0f, 550.0f, 180.0f, 90.0f, 50.0f
           Scale = 1.0f
           BucketTipRadius = 0.7f
-          BucketCapacityKg = 70.0
+          // Published U17 bucket: 0.04 m³.
+          BucketVolumeM3 = 0.04
           DumpRatePerTick = 1.2 }
 
     let cat320Rig =
@@ -220,10 +221,14 @@ module Tuning =
           Masses = 9770.0f, 7980.0f, 1900.0f, 1110.0f, 940.0f
           Scale = 2.4f
           BucketTipRadius = 1.5f
-          BucketCapacityKg = 1600.0
+          // Published Cat 320 bucket: 1.19 m³.
+          BucketVolumeM3 = 1.19
           DumpRatePerTick = 25.0 }
 
     /// Takeuchi TB216: 1,795 kg, 16.2 kN bucket breakout, 2.39 m dig depth.
+    /// Bucket volume is inherited from the U17 layout (same class; no
+    /// published figure in the source digest) — unlike GroundPressure, which
+    /// is a spec value and must not be inherited.
     /// Same class as the U17 reference layout; the bucket bore is scaled so
     /// the published breakout emerges (16.2/15.2 ⇒ bore ×1.033).
     let tb216Rig =
@@ -296,12 +301,6 @@ module Tuning =
     /// carved soil churns around the shell instead of being captured.
     let MouthLeadFraction = 0.15f
 
-    /// Fill rate cap (kg/tick): soil shears over the lip at a finite rate —
-    /// a bucket fills over a stroke, it doesn't inhale a carve sphere in
-    /// one tick. 1.2 kg/tick ≈ filling the U17's 70 kg in ~1 s of cutting.
-    let BucketFillPerTick = 1.2
-    /// U17 bucket payload ceiling (kg, loose) — ~0.05 m³ heaped.
-    let BucketCapacityKg = 70.0
     /// Dump release rate (kg per tick) once the bucket opens — ~1 s to
     /// empty the U17's 70 kg, which reads as a pour instead of a dump-valve.
     let DumpRatePerTick = 1.2

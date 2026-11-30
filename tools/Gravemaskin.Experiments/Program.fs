@@ -73,7 +73,7 @@ let private manifest (outDir: string) (args: string[]) =
 
     builder.Append("], \"bucketBreakoutKn\": ").Append(float rig.Spec.BucketBreakout) |> ignore
     builder.Append(", \"groundPressureKpa\": ").Append(float rig.Spec.GroundPressure) |> ignore
-    builder.Append(", \"bucketCapacityKg\": ").Append(Json.num rig.BucketCapacityKg) |> ignore
+    builder.Append(", \"bucketVolumeM3\": ").Append(Json.num rig.BucketVolumeM3) |> ignore
     builder.Append("}\n}\n") |> ignore
 
     let path = Path.Combine(outDir, "manifest.json")

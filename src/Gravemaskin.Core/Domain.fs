@@ -142,7 +142,9 @@ module Domain =
           /// and pivot offsets multiply by this).
           Scale: float32
           BucketTipRadius: float32
-          BucketCapacityKg: float
+          /// Usable bowl volume (m³). The payload limit is geometric; the
+          /// mass it holds follows from the material's loose density.
+          BucketVolumeM3: float
           /// Peak pour rate (kg/tick) with the mouth facing straight down.
           DumpRatePerTick: float }
 

@@ -1,11 +1,11 @@
 {
-  "generated": "2026-11-29T22:13:09.1459030Z",
+  "generated": "2026-11-30T07:34:42.2634600Z",
   "framework": "10.0.12",
   "os": "Unix 15.6.0",
   "architecture": "Arm64",
-  "gitCommit": "c2471c9",
+  "gitCommit": "be8841a",
   "tickRate": 60,
   "solver": {"velocityIterations": 8, "substeps": 4},
   "threadCount": 4,
-  "rig": {"name": "U17", "operatingMass": 1730, "circuits": [{"flowLpm": 17.299999, "reliefMpa": 21.6}, {"flowLpm": 17.299999, "reliefMpa": 21.6}, {"flowLpm": 10.4, "reliefMpa": 18.6}], "bucketBreakoutKn": 15.199999809265137, "groundPressureKpa": 25.5, "bucketCapacityKg": 70}
+  "rig": {"name": "U17", "operatingMass": 1730, "circuits": [{"flowLpm": 17.299999, "reliefMpa": 21.6}, {"flowLpm": 17.299999, "reliefMpa": 21.6}, {"flowLpm": 10.4, "reliefMpa": 18.6}], "bucketBreakoutKn": 15.199999809265137, "groundPressureKpa": 25.5, "bucketVolumeM3": 0.04}
 }
