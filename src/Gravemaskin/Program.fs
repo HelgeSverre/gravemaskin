@@ -72,6 +72,56 @@ let private screenshot (gl: GL) (width: int) (height: int) (path: string) =
         for _ in 1..padding do
             writer.Write 0uy
 
+/// Reads Silk.NET's pad into the Core value type. Kept out of the frame
+/// callback so the callback only has to say what the input *means*.
+module private Gamepad =
+
+    open Silk.NET.Input
+
+    let private pressed (pad: IGamepad) (name: ButtonName) =
+        let index = int name
+        index < pad.Buttons.Count && pad.Buttons.[index].Pressed
+
+    let private thumb (pad: IGamepad) (stick: int) =
+        if stick < pad.Thumbsticks.Count then
+            let value = pad.Thumbsticks.[stick]
+            Vector2(value.X, value.Y)
+        else
+            Vector2.Zero
+
+    let private trigger (pad: IGamepad) (index: int) =
+        if index < pad.Triggers.Count then
+            MathF.Max(0.0f, pad.Triggers.[index].Position)
+        else
+            0.0f
+
+    /// Positional face buttons: Xbox A/B/X/Y are also PS Cross/Circle/Square/
+    /// Triangle, so one set of fields serves both.
+    let read (pad: IGamepad) : PadState =
+        let left = thumb pad 0
+        let right = thumb pad 1
+
+        { LeftX = left.X
+          LeftY = left.Y
+          RightX = right.X
+          RightY = right.Y
+          LeftTrigger = trigger pad 0
+          RightTrigger = trigger pad 1
+          LeftBumper = pressed pad ButtonName.LeftBumper
+          RightBumper = pressed pad ButtonName.RightBumper
+          FaceBottom = pressed pad ButtonName.A
+          FaceRight = pressed pad ButtonName.B
+          FaceLeft = pressed pad ButtonName.X
+          FaceTop = pressed pad ButtonName.Y
+          DpadUp = pressed pad ButtonName.DPadUp
+          DpadDown = pressed pad ButtonName.DPadDown
+          DpadLeft = pressed pad ButtonName.DPadLeft
+          DpadRight = pressed pad ButtonName.DPadRight
+          Start = pressed pad ButtonName.Start
+          Back = pressed pad ButtonName.Back
+          LeftStickClick = pressed pad ButtonName.LeftStick
+          RightStickClick = pressed pad ButtonName.RightStick }
+
 [<EntryPoint>]
 let main args =
     let argValue name =
@@ -143,29 +193,26 @@ let main args =
     let mutable world = Unchecked.defaultof<World>
     let mutable state = Unchecked.defaultof<SoilState>
     let mutable grains = Unchecked.defaultof<GrainPool>
-    let mutable patternToggleLatch = false
+    let patternToggle = Latch()
+    let menuOpenToggle = Latch()
     let mutable menuOpen = false
-    let mutable menuLatch = false
+    let helpToggle = Latch()
     let mutable helpOpen = previewDir.IsNone && not demoMode
-    let mutable helpLatch = false
-    let mutable saveLatch = false
-    let mutable loadLatch = false
-    // Gamepad: one connected pad, edge-latched buttons, and a raw-input view.
+    let saveToggle = Latch()
+    let loadToggle = Latch()
+    // Gamepad: one connected pad and a raw-input view.
     let mutable padState = PadState.empty
     let mutable padActions = Unchecked.defaultof<PadActions>
     let mutable padConnected = false
     let mutable padName = ""
-    let mutable padMenuLatch = false
-    let mutable padHelpLatch = false
-    let mutable padCameraLatch = false
-    let mutable padResetLatch = false
-    let mutable padPatternLatch = false
-    let mutable padNavLatch = false
-    let mutable padConfirmLatch = false
+    let cameraToggle = Latch()
+    let resetCameraToggle = Latch()
+    let navToggle = Latch()
+    let confirmToggle = Latch()
     let mutable menuSelection = 0
     let mutable cameraMode = false
     let mutable padDebug = false
-    let mutable padDebugLatch = false
+    let padDebugToggle = Latch()
 
     let savePath () =
         let home =
@@ -204,7 +251,7 @@ let main args =
     let defaultOrbitDistance = orbitDistance
     let mutable lastMouse = Vector2.Zero
     let mutable mouseInitialized = false
-    let mutable flyToggleLatch = false
+    let flyToggle = Latch()
     let mutable brushHit: Vector3 voption = ValueNone
     let mutable cameraForward = Vector3(0.0f, -0.4f, -0.9f)
     let brushRadius = 0.45f
@@ -299,9 +346,8 @@ let main args =
             mouseInitialized <- true
 
         // ---- gamepad -----------------------------------------------------
-        // One pad, positional buttons (Xbox A/B/X/Y == PS Cross/Circle/
-        // Square/Triangle). Signs and deadzone live in Core/PadMapping.fs so
-        // they are unit-tested; this block only reads hardware.
+        // Signs and deadzone live in Core/PadMapping.fs, where they are
+        // unit-tested; this only reads hardware and applies the actions.
         let pad =
             if input.Gamepads.Count > 0 then Some input.Gamepads.[0] else None
 
@@ -310,95 +356,41 @@ let main args =
         match pad with
         | Some gamepad ->
             padName <- gamepad.Name
-
-            let pressed (name: ButtonName) =
-                let index = int name
-                index < gamepad.Buttons.Count && gamepad.Buttons.[index].Pressed
-
-            let thumb (index: int) (which: int) =
-                if index < gamepad.Thumbsticks.Count then
-                    let stick = gamepad.Thumbsticks.[index]
-                    if which = 0 then stick.X else stick.Y
-                else
-                    0.0f
-
-            let trigger (index: int) =
-                if index < gamepad.Triggers.Count then
-                    MathF.Max(0.0f, gamepad.Triggers.[index].Position)
-                else
-                    0.0f
-
-            padState <-
-                { LeftX = thumb 0 0
-                  LeftY = thumb 0 1
-                  RightX = thumb 1 0
-                  RightY = thumb 1 1
-                  LeftTrigger = trigger 0
-                  RightTrigger = trigger 1
-                  LeftBumper = pressed ButtonName.LeftBumper
-                  RightBumper = pressed ButtonName.RightBumper
-                  FaceBottom = pressed ButtonName.A
-                  FaceRight = pressed ButtonName.B
-                  FaceLeft = pressed ButtonName.X
-                  FaceTop = pressed ButtonName.Y
-                  DpadUp = pressed ButtonName.DPadUp
-                  DpadDown = pressed ButtonName.DPadDown
-                  DpadLeft = pressed ButtonName.DPadLeft
-                  DpadRight = pressed ButtonName.DPadRight
-                  Start = pressed ButtonName.Start
-                  Back = pressed ButtonName.Back
-                  LeftStickClick = pressed ButtonName.LeftStick
-                  RightStickClick = pressed ButtonName.RightStick }
-
+            padState <- Gamepad.read gamepad
             padActions <- PadMapping.actions padState
         | None ->
             padState <- PadState.empty
-
-            padActions <-
-                { Menu = false
-                  Help = false
-                  CameraMode = false
-                  ResetCamera = false
-                  PatternToggle = false }
+            padActions <- PadMapping.unmapped
 
         // Camera mode: L3 switches the right stick from the implement to the
         // view (the genre convention). The bucket/boom axis is blanked while
         // it is on; swing, arm and the tracks stay live.
-        if padActions.CameraMode && not padCameraLatch then
+        if cameraToggle.Rising padActions.CameraMode then
             cameraMode <- not cameraMode
 
-        padCameraLatch <- padActions.CameraMode
-
-        if padActions.ResetCamera && not padResetLatch then
+        if resetCameraToggle.Rising padActions.ResetCamera then
             orbitYaw <- defaultOrbitYaw
             orbitPitch <- defaultOrbitPitch
             orbitDistance <- defaultOrbitDistance
 
-        padResetLatch <- padActions.ResetCamera
-
         if cameraMode && padConnected then
-            let struct (yawDelta, pitchDelta) =
-                PadMapping.cameraDelta settings.GamepadDeadzone padState (float32 elapsed)
+            let delta = PadMapping.cameraDelta settings.GamepadDeadzone padState (float32 elapsed)
 
-            orbitYaw <- orbitYaw + yawDelta
-            orbitPitch <- Math.Clamp(orbitPitch + pitchDelta, 0.05f, 1.4f)
+            orbitYaw <- orbitYaw + delta.X
+            orbitPitch <- Math.Clamp(orbitPitch + delta.Y, 0.05f, 1.4f)
 
         // F1 toggles fly/brush mode (edge-latched).
         let f1 = keyboard.IsKeyPressed Key.F1
 
-        if f1 && not flyToggleLatch then
+        if flyToggle.Rising f1 then
             flyMode <- not flyMode
-
-        flyToggleLatch <- f1
 
         // F2 shows the raw pad state: the fastest way to confirm a sign or a
         // button index on a new controller.
         let f2 = keyboard.IsKeyPressed Key.F2
 
-        if f2 && not padDebugLatch then
+        if padDebugToggle.Rising f2 then
             padDebug <- not padDebug
-
-        padDebugLatch <- f2
 
         let machinePosition =
             match world.Machine with
@@ -463,13 +455,14 @@ let main args =
         // the renderer is rebuilt against the new soil state.
         let f5 = keyboard.IsKeyPressed Key.F5
 
-        if f5 && not saveLatch then
+        if saveToggle.Rising f5 then
             world.Save(savePath ())
 
-        saveLatch <- f5
         let f9 = keyboard.IsKeyPressed Key.F9
 
-        if f9 && not loadLatch && IO.File.Exists(savePath ()) then
+        let loadPressed = loadToggle.Rising f9
+
+        if loadPressed && IO.File.Exists(savePath ()) then
             // Parse FIRST: a corrupt save must not take the live world with
             // it (review finding: dispose-then-parse crashed on bad files).
             match
@@ -489,13 +482,10 @@ let main args =
                 world.SnapshotInto current
             | None -> ()
 
-        loadLatch <- f9
-
         // M (or Y / Triangle) toggles the machine menu; 1/2/3 swap rigs.
         let mKey = keyboard.IsKeyPressed Key.M
-        let padMenuPress = padActions.Menu && not padMenuLatch
 
-        if (mKey && not menuLatch) || padMenuPress then
+        if menuOpenToggle.Rising(mKey || padActions.Menu) then
             menuOpen <- not menuOpen
 
             if menuOpen then
@@ -505,19 +495,12 @@ let main args =
                     | Some m when m.Rig.Spec.Name.Contains "320" -> 2
                     | _ -> 1
 
-        menuLatch <- mKey
-        padMenuLatch <- padActions.Menu
-
         // H opens a compact control reference. Start with it visible so the
         // simulator's two-stick controls are discoverable without a README.
         let hKey = keyboard.IsKeyPressed Key.H
-        let padHelpPress = padActions.Help && not padHelpLatch
 
-        if (hKey && not helpLatch) || padHelpPress then
+        if helpToggle.Rising(hKey || padActions.Help) then
             helpOpen <- not helpOpen
-
-        helpLatch <- hKey
-        padHelpLatch <- padActions.Help
 
         if menuOpen then
             // Pad navigation: D-pad moves the selection, bottom face button or
@@ -527,13 +510,10 @@ let main args =
                 elif padState.DpadUp then -1
                 else 0
 
-            if nav <> 0 && not padNavLatch then
+            if navToggle.Rising(nav <> 0) then
                 menuSelection <- (menuSelection + nav + 3) % 3
 
-            padNavLatch <- nav <> 0
-
-            let padConfirm = (padState.FaceBottom || padState.Start) && not padConfirmLatch
-            padConfirmLatch <- padState.FaceBottom || padState.Start
+            let padConfirm = confirmToggle.Rising(padState.FaceBottom || padState.Start)
 
             let pick =
                 if keyboard.IsKeyPressed Key.Number1 then
@@ -558,9 +538,8 @@ let main args =
 
         // P toggles ISO/SAE (edge-latched, persisted).
         let pKey = keyboard.IsKeyPressed Key.P
-        let padPatternPress = padActions.PatternToggle && not padPatternLatch
 
-        if (pKey && not patternToggleLatch) || padPatternPress then
+        if patternToggle.Rising(pKey || padActions.PatternToggle) then
             settings <-
                 { settings with
                     ControlPattern =
@@ -571,8 +550,7 @@ let main args =
 
             Settings.save settings
 
-        patternToggleLatch <- pKey
-        padPatternLatch <- padActions.PatternToggle
+
 
         let machineInput =
             if menuOpen || helpOpen then

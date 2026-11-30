@@ -67,8 +67,19 @@ let ``cohesionless cutting force matches the published N factor`` () =
 [<Fact>]
 let ``cutting force scales linearly with blade width`` () =
     let props = Tuning.soil Clay
-    let wide = Fee.resistance props 0.8f 255uy 0uy 0.0f 0.6f 0.3f 1.0f
-    let narrow = Fee.resistance props 0.8f 255uy 0uy 0.0f 0.6f 0.3f 0.5f
+    let cut width =
+        Fee.resistance
+            { Props = props
+              Rake = 0.8f
+              Compaction = 255uy
+              Moisture = 0uy
+              Surcharge = 0.0f
+              MaxDepth = 0.6f
+              Depth = 0.3f
+              Width = width }
+
+    let wide = cut 1.0f
+    let narrow = cut 0.5f
     Assert.True(abs (wide - 2.0f * narrow) < 1.0e-3f * max wide 1.0f, $"{wide} vs 2 × {narrow}")
 
 [<Fact>]
@@ -120,15 +131,37 @@ let ``loose soil cuts more easily than bank`` () =
     // The only difference is density, so this also checks that the old
     // compaction multiplier is gone rather than double-counted.
     let props = Tuning.soil Gravel
-    let bank = Fee.resistance props 0.8f 255uy 0uy 0.0f 0.6f 0.3f 0.6f
-    let loose = Fee.resistance props 0.8f 0uy 0uy 0.0f 0.6f 0.3f 0.6f
+    let cut compaction =
+        Fee.resistance
+            { Props = props
+              Rake = 0.8f
+              Compaction = compaction
+              Moisture = 0uy
+              Surcharge = 0.0f
+              MaxDepth = 0.6f
+              Depth = 0.3f
+              Width = 0.6f }
+
+    let bank = cut 255uy
+    let loose = cut 0uy
     Assert.True(loose < bank * 0.95f, $"loose {loose} N vs bank {bank} N")
 
 [<Fact>]
 let ``nothing is removed or resisted at zero depth`` () =
     let props = Tuning.soil Topsoil
     Assert.Equal(0.0f, Fee.cuttingForcePerWidth props 0.8f 0.0f)
-    Assert.Equal(0.0f, Fee.resistance props 0.8f 255uy 0uy 0.0f 0.6f -0.1f 0.6f)
+    let belowSurface =
+        Fee.resistance
+            { Props = props
+              Rake = 0.8f
+              Compaction = 255uy
+              Moisture = 0uy
+              Surcharge = 0.0f
+              MaxDepth = 0.6f
+              Depth = -0.1f
+              Width = 0.6f }
+
+    Assert.Equal(0.0f, belowSurface)
 
 [<Fact>]
 let ``the rake is clamped into the model's valid range`` () =

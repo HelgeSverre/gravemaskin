@@ -117,3 +117,20 @@ let ``buttons map to menu, help, camera and pattern`` () =
     Assert.True b.ResetCamera
     Assert.True b.PatternToggle
     Assert.False b.Menu
+
+[<Fact>]
+let ``a latch fires once per press, not once per frame`` () =
+    let latch = Latch()
+
+    Assert.True(latch.Rising true, "first frame of a press rises")
+    Assert.False(latch.Rising true, "holding must not repeat")
+    Assert.False(latch.Rising false, "releasing does not rise")
+    Assert.False(latch.Rising false)
+    Assert.True(latch.Rising true, "the next press rises again")
+
+[<Fact>]
+let ``a latch that starts held does not fire`` () =
+    // Sticks/buttons can be down when the window gains focus; that is not a
+    // press and must not toggle anything.
+    let latch = Latch()
+    Assert.False(latch.Rising false)

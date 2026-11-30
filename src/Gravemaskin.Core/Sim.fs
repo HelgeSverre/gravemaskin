@@ -344,7 +344,15 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
                 lastCutSurcharge <- surcharge
 
                 let demand =
-                    Fee.resistance props rake compByte moistByte surcharge m.CutMaxDepth depth m.CutWidth
+                    Fee.resistance
+                        { Props = props
+                          Rake = rake
+                          Compaction = compByte
+                          Moisture = moistByte
+                          Surcharge = surcharge
+                          MaxDepth = m.CutMaxDepth
+                          Depth = depth
+                          Width = m.CutWidth }
 
                 let available =
                     if speed > 1.0e-4f then m.AvailableForceAt(edge, cutDirection) else 0.0f

@@ -34,21 +34,26 @@ module Fee =
 
     let private deg (d: float32) = d * MathF.PI / 180.0f
 
+    /// The blade/soil/rake quantities one wedge evaluation needs. A struct
+    /// record rather than eight positional arguments: the call sites read as
+    /// `force plate beta`, and passing it by value keeps the tick path
+    /// allocation-free.
+    [<Struct>]
+    type private Plate =
+        { CotRho: float32
+          CosRho: float32
+          SinRho: float32
+          TanPhi: float32
+          TanDelta: float32
+          Gamma: float32
+          Depth: float32
+          Cohesion: float32
+          Surcharge: float32 }
+
     /// Unit-width blade force for one trial wedge, in newtons per metre of
     /// width, or ValueNone when the wedge has no admissible equilibrium
     /// (negative normal forces, or a singular force triangle).
-    let private wedge
-        (beta: float32)
-        (cotRho: float32)
-        (cosRho: float32)
-        (sinRho: float32)
-        (tanPhi: float32)
-        (tanDelta: float32)
-        (gamma: float32)
-        (depth: float32)
-        (cohesion: float32)
-        (surcharge: float32)
-        =
+    let private wedge (plate: Plate) (beta: float32) =
         let sinB = MathF.Sin beta
 
         if sinB < 1.0e-4f then
@@ -58,29 +63,29 @@ module Fee =
             let cotB = cosB / sinB
             // Wedge area and the failure-plane length (cohesion acts on the
             // plane, not on the depth).
-            let area = 0.5f * depth * depth * (cotB + cotRho)
-            let failureLength = depth / sinB
-            let weight = gamma * area
-            let cohesionForce = cohesion * failureLength
+            let area = 0.5f * plate.Depth * plate.Depth * (cotB + plate.CotRho)
+            let failureLength = plate.Depth / sinB
+            let weight = plate.Gamma * area
+            let cohesionForce = plate.Cohesion * failureLength
 
             // Unit vectors in the 2D vertical plane:
             //   e   up the failure plane, nR its normal out of the soil
             //   f   up-and-back along the blade face, nb its normal into soil
             let ex, ey = cosB, sinB
             let nRx, nRy = -sinB, cosB
-            let fx, fy = -cosRho, sinRho
-            let nbx, nby = sinRho, cosRho
+            let fx, fy = -plate.CosRho, plate.SinRho
+            let nbx, nby = plate.SinRho, plate.CosRho
 
             // Resultant directions: normal minus friction along the surface.
-            let rx = nRx - tanPhi * ex
-            let ry = nRy - tanPhi * ey
-            let px = nbx - tanDelta * fx
-            let py = nby - tanDelta * fy
+            let rx = nRx - plate.TanPhi * ex
+            let ry = nRy - plate.TanPhi * ey
+            let px = nbx - plate.TanDelta * fx
+            let py = nby - plate.TanDelta * fy
 
             // ΣF = Np·R + Nb·P − W − C·e − (0, Q) = 0, where Q is the weight
             // of the material piled on the failure wedge, per unit width.
             let bx = -cohesionForce * ex
-            let by = -weight - cohesionForce * ey - surcharge
+            let by = -weight - cohesionForce * ey - plate.Surcharge
 
             let det = rx * py - px * ry
 
@@ -94,7 +99,7 @@ module Fee =
                     ValueNone
                 else
                     // |P|: the blade force, including its friction component.
-                    ValueSome(nb * MathF.Sqrt(1.0f + tanDelta * tanDelta))
+                    ValueSome(nb * MathF.Sqrt(1.0f + plate.TanDelta * plate.TanDelta))
 
     /// Force per metre of width (N/m), minimised over the failure angle, for
     /// explicit material parameters: internal friction `phi` (rad), unit
@@ -116,14 +121,19 @@ module Fee =
         else
             let rho = Math.Clamp(rho, deg Tuning.FeeRakeMinDeg, deg Tuning.FeeRakeMaxDeg)
             let delta = Tuning.ToolSoilFrictionRatio * phi
-            let cotRho = 1.0f / MathF.Tan rho
-            let cosRho = MathF.Cos rho
-            let sinRho = MathF.Sin rho
-            let tanPhi = MathF.Tan phi
-            let tanDelta = MathF.Tan delta
 
-            let evaluate (beta: float32) =
-                wedge beta cotRho cosRho sinRho tanPhi tanDelta gamma depth cohesion surcharge
+            let plate =
+                { CotRho = 1.0f / MathF.Tan rho
+                  CosRho = MathF.Cos rho
+                  SinRho = MathF.Sin rho
+                  TanPhi = MathF.Tan phi
+                  TanDelta = MathF.Tan delta
+                  Gamma = gamma
+                  Depth = depth
+                  Cohesion = cohesion
+                  Surcharge = surcharge }
+
+            let evaluate (beta: float32) = wedge plate beta
 
             // Coarse scan for the failure angle, then refine around the best
             // sample. β* is smooth in depth and material, so this converges
@@ -168,28 +178,39 @@ module Fee =
         let cohesion = float32 (props.Cohesion / 1.0f<kPa>) * 1000.0f
         forcePerWidth props.FrictionAngle gamma cohesion 0.0f rake depth
 
-    /// Resistance (N) for a bite of `depth` and `width` in the given material
-    /// at its current compaction and moisture. `maxDepth` is the deepest bite
-    /// the bucket geometry can take (beyond it the shell rides, not the edge).
+    /// Everything one cutting-force query needs. A struct record rather than
+    /// eight positional arguments: `depth`, `maxDepth` and `width` are all
+    /// metres, and a transposed argument would be invisible at the call site.
+    [<Struct>]
+    type Cut =
+        { Props: SoilProperties
+          /// Rake measured from the direction of travel (see Machine.BucketRake).
+          Rake: float32
+          Compaction: byte
+          Moisture: byte
+          /// Weight of loose spoil ahead of the lip (N/m) — the surcharge term.
+          Surcharge: float32
+          /// Deepest bite the bucket geometry allows; beyond it the shell
+          /// rides, not the edge.
+          MaxDepth: float32
+          Depth: float32
+          Width: float32 }
+
+    /// Resistance (N) for one bite.
     ///
     /// Density comes from compaction, so loose soil cuts more easily because
     /// it is lighter — no separate multiplier. Cohesion comes from moisture
     /// (capillary bridges in sand, weakening in clay).
-    let resistance
-        (props: SoilProperties)
-        (rake: float32)
-        (compaction: byte)
-        (moisture: byte)
-        (surcharge: float32)
-        (maxDepth: float32)
-        (depth: float32)
-        (width: float32)
-        =
-        let d = Math.Clamp(depth, 0.0f, maxDepth)
+    let resistance (cut: Cut) =
+        let depth = Math.Clamp(cut.Depth, 0.0f, cut.MaxDepth)
 
-        if d <= 0.0f || width <= 0.0f then
+        if depth <= 0.0f || cut.Width <= 0.0f then
             0.0f
         else
-            let gamma = Volume.density props compaction * 9.81f
-            let cohesion = Moisture.effectiveCohesion props moisture * 1000.0f
-            forcePerWidth props.FrictionAngle gamma cohesion surcharge rake d * width
+            let gamma = Volume.density cut.Props cut.Compaction * 9.81f
+
+            let cohesion =
+                Moisture.effectiveCohesion cut.Props cut.Moisture * 1000.0f
+
+            forcePerWidth cut.Props.FrictionAngle gamma cohesion cut.Surcharge cut.Rake depth
+            * cut.Width
