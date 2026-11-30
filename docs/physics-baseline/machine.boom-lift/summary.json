@@ -8,7 +8,7 @@
   "sampleEvery": 1,
   "samples": 420,
   "telemetryHash": "0xe28afffc3a5e23fd",
-  "stepMs": {"mean": 0.30914, "median": 0.26325, "p95": 0.361375, "max": 9.679959},
+  "stepMs": {"mean": 0.29689, "median": 0.257166, "p95": 0.315833, "max": 10.445333},
   "allocBytes": {"median": 0, "max": 304},
   "checks": [
     {"name": "boom rises", "expected": "peak rate > 0.15 rad/s", "measured": "0.5831 rad/s", "verdict": "pass"},

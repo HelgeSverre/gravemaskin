@@ -8,7 +8,7 @@
   "sampleEvery": 2,
   "samples": 451,
   "telemetryHash": "0xe899ce362bb995cf",
-  "stepMs": {"mean": 0.25722, "median": 0.211875, "p95": 0.556584, "max": 4.626792},
+  "stepMs": {"mean": 0.247318, "median": 0.212291, "p95": 0.527625, "max": 0.917},
   "allocBytes": {"median": 0, "max": 864},
   "checks": [
     {"name": "bucket fills", "expected": "> 20 kg", "measured": "53.85 kg", "verdict": "pass"},

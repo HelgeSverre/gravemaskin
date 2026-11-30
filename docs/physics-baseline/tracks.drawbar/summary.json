@@ -8,7 +8,7 @@
   "sampleEvery": 1,
   "samples": 360,
   "telemetryHash": "0x7680190bab6003c1",
-  "stepMs": {"mean": 0.095501, "median": 0.0925, "p95": 0.121791, "max": 0.1995},
+  "stepMs": {"mean": 0.095902, "median": 0.096041, "p95": 0.109792, "max": 0.162458},
   "allocBytes": {"median": 0, "max": 0},
   "checks": [
     {"name": "machine reaches commanded speed", "expected": "within 10%", "measured": "1.089 vs 1.166 m/s", "verdict": "pass"},

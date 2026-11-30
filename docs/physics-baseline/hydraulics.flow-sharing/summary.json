@@ -8,7 +8,7 @@
   "sampleEvery": 1,
   "samples": 360,
   "telemetryHash": "0x430728e42dfc8eae",
-  "stepMs": {"mean": 0.256967, "median": 0.25175, "p95": 0.297583, "max": 0.335709},
+  "stepMs": {"mean": 0.249462, "median": 0.248208, "p95": 0.268208, "max": 0.327792},
   "allocBytes": {"median": 0, "max": 0},
   "checks": [
     {"name": "shared functions are throttled", "expected": "boom and bucket scales ≈ 0.5", "measured": "boom 0.5, bucket 0.5", "verdict": "pass"},
