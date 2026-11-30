@@ -285,3 +285,32 @@ Gating stays under 6% of cutting ticks. Sandbox 0.547 ms median, 0 B allocation.
 New assertions in `FeeTests`: a berm adds resistance, no berm means no term,
 and heavier piles resist more. `cut_surcharge` is now a telemetry column and a
 figure in the dig scenarios.
+
+## 2026-11-30 — Gamepad support finished; two keyboard inversions fixed
+
+The pad path existed but had never been exercised, and the sign contract it
+shared with the keyboard was wrong in five places:
+
+- A/D were swapped (A swung right), and J/L were swapped (J dumped instead of
+  curling). Both were contradicted by the help overlay.
+- Left-stick X had the same swing inversion, and both Y axes were treated as
+  positive-up when GLFW/SDL report Y positive-down.
+
+The mapping now lives in `Core/PadMapping.fs` as a pure function from `PadState`
+to `InputFrame`, with `ControlPattern` moved into Domain so it can be tested
+without the shell. Nine tests pin the contract: swing/stick/boom/bucket signs in
+ISO and SAE, trigger and bumper track control, radial deadzone with rescaling,
+and button semantics. The two simulation-level conventions (positive swing =
+anticlockwise, positive bucket = dump) are asserted in `MachineTests`, so a
+future remap fails loudly.
+
+Shell: positional face buttons (Xbox A/B/X/Y == PS Cross/Circle/Square/
+Triangle) so one code path serves both consoles; Y/Triangle toggles the machine
+menu with D-pad + A/Cross selection; L3 toggles camera mode (right stick looks,
+right-stick machine axis blanked while on); R3 resets the camera; Back toggles
+help; D-pad up toggles ISO/SAE. F2 draws raw axes and buttons, including a
+"joystick present but unmapped" state, because GLFW only reports a pad as a
+gamepad when it has a mapping.
+
+Still unverified: the Y-axis polarity on real hardware. The raw overlay makes
+that a five-second observation; see docs/controls-gamepad.md §6.

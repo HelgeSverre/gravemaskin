@@ -51,7 +51,11 @@ compact it into ruts — the ground remembers.
 - Written in F#. Yes, the excavator game is functional-first. The dirt is the
   only thing allowed to be filthy.
 
-Also: dirt that behaves like dirt — tip the bucket and a granular stream
+Also: **gamepad support** — dual sticks for the implement (ISO or SAE), triggers
+and bumpers per track, Y/Triangle for the machine menu, L3 for a look-around
+camera, and F2 for a raw input overlay when a pad misbehaves.
+
+And: dirt that behaves like dirt — tip the bucket and a granular stream
 pours out, stacks into a cone, and avalanches when the pile gets too steep;
 crumbs tumble off the cutting edge while you dig and spray from the tracks
 while you drive. Plus trench walls that collapse when you cut them too steep

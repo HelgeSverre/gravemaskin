@@ -150,6 +150,22 @@ let main args =
     let mutable helpLatch = false
     let mutable saveLatch = false
     let mutable loadLatch = false
+    // Gamepad: one connected pad, edge-latched buttons, and a raw-input view.
+    let mutable padState = PadState.empty
+    let mutable padActions = Unchecked.defaultof<PadActions>
+    let mutable padConnected = false
+    let mutable padName = ""
+    let mutable padMenuLatch = false
+    let mutable padHelpLatch = false
+    let mutable padCameraLatch = false
+    let mutable padResetLatch = false
+    let mutable padPatternLatch = false
+    let mutable padNavLatch = false
+    let mutable padConfirmLatch = false
+    let mutable menuSelection = 0
+    let mutable cameraMode = false
+    let mutable padDebug = false
+    let mutable padDebugLatch = false
 
     let savePath () =
         let home =
@@ -182,6 +198,10 @@ let main args =
     let mutable orbitPitch = 0.5f
     let mutable orbitDistance =
         argValue "--zoom" |> Option.map float32 |> Option.defaultValue 9.0f
+    /// Where R3 sends the camera back to.
+    let defaultOrbitYaw = orbitYaw
+    let defaultOrbitPitch = orbitPitch
+    let defaultOrbitDistance = orbitDistance
     let mutable lastMouse = Vector2.Zero
     let mutable mouseInitialized = false
     let mutable flyToggleLatch = false
@@ -195,6 +215,25 @@ let main args =
     let mutable statTime = 0.0
     let mutable statFps = 0.0f
     let mutable pitProgress = -1.0f
+
+    /// Face-button names for the connected device. Xbox pads, PS pads and
+    /// Switch pads report the same positional buttons; only the legend differs.
+    let faceNames () =
+        let name = padName.ToLowerInvariant()
+
+        if name.Contains "xbox" then
+            struct ("A", "B", "X", "Y")
+        elif
+            name.Contains "dualsense"
+            || name.Contains "dualshock"
+            || name.Contains "sony"
+            || name.Contains "ps5"
+            || name.Contains "ps4"
+            || name.Contains "wireless controller"
+        then
+            struct ("CROSS", "CIRCLE", "SQUARE", "TRIANGLE")
+        else
+            struct ("A", "B", "X", "Y")
 
     window.add_Load (fun () ->
         gl <- GL.GetApi window
@@ -259,6 +298,91 @@ let main args =
             lastMouse <- mouseNow
             mouseInitialized <- true
 
+        // ---- gamepad -----------------------------------------------------
+        // One pad, positional buttons (Xbox A/B/X/Y == PS Cross/Circle/
+        // Square/Triangle). Signs and deadzone live in Core/PadMapping.fs so
+        // they are unit-tested; this block only reads hardware.
+        let pad =
+            if input.Gamepads.Count > 0 then Some input.Gamepads.[0] else None
+
+        padConnected <- pad.IsSome
+
+        match pad with
+        | Some gamepad ->
+            padName <- gamepad.Name
+
+            let pressed (name: ButtonName) =
+                let index = int name
+                index < gamepad.Buttons.Count && gamepad.Buttons.[index].Pressed
+
+            let thumb (index: int) (which: int) =
+                if index < gamepad.Thumbsticks.Count then
+                    let stick = gamepad.Thumbsticks.[index]
+                    if which = 0 then stick.X else stick.Y
+                else
+                    0.0f
+
+            let trigger (index: int) =
+                if index < gamepad.Triggers.Count then
+                    MathF.Max(0.0f, gamepad.Triggers.[index].Position)
+                else
+                    0.0f
+
+            padState <-
+                { LeftX = thumb 0 0
+                  LeftY = thumb 0 1
+                  RightX = thumb 1 0
+                  RightY = thumb 1 1
+                  LeftTrigger = trigger 0
+                  RightTrigger = trigger 1
+                  LeftBumper = pressed ButtonName.LeftBumper
+                  RightBumper = pressed ButtonName.RightBumper
+                  FaceBottom = pressed ButtonName.A
+                  FaceRight = pressed ButtonName.B
+                  FaceLeft = pressed ButtonName.X
+                  FaceTop = pressed ButtonName.Y
+                  DpadUp = pressed ButtonName.DPadUp
+                  DpadDown = pressed ButtonName.DPadDown
+                  DpadLeft = pressed ButtonName.DPadLeft
+                  DpadRight = pressed ButtonName.DPadRight
+                  Start = pressed ButtonName.Start
+                  Back = pressed ButtonName.Back
+                  LeftStickClick = pressed ButtonName.LeftStick
+                  RightStickClick = pressed ButtonName.RightStick }
+
+            padActions <- PadMapping.actions padState
+        | None ->
+            padState <- PadState.empty
+
+            padActions <-
+                { Menu = false
+                  Help = false
+                  CameraMode = false
+                  ResetCamera = false
+                  PatternToggle = false }
+
+        // Camera mode: L3 switches the right stick from the implement to the
+        // view (the genre convention). The bucket/boom axis is blanked while
+        // it is on; swing, arm and the tracks stay live.
+        if padActions.CameraMode && not padCameraLatch then
+            cameraMode <- not cameraMode
+
+        padCameraLatch <- padActions.CameraMode
+
+        if padActions.ResetCamera && not padResetLatch then
+            orbitYaw <- defaultOrbitYaw
+            orbitPitch <- defaultOrbitPitch
+            orbitDistance <- defaultOrbitDistance
+
+        padResetLatch <- padActions.ResetCamera
+
+        if cameraMode && padConnected then
+            let struct (yawDelta, pitchDelta) =
+                PadMapping.cameraDelta settings.GamepadDeadzone padState (float32 elapsed)
+
+            orbitYaw <- orbitYaw + yawDelta
+            orbitPitch <- Math.Clamp(orbitPitch + pitchDelta, 0.05f, 1.4f)
+
         // F1 toggles fly/brush mode (edge-latched).
         let f1 = keyboard.IsKeyPressed Key.F1
 
@@ -266,6 +390,15 @@ let main args =
             flyMode <- not flyMode
 
         flyToggleLatch <- f1
+
+        // F2 shows the raw pad state: the fastest way to confirm a sign or a
+        // button index on a new controller.
+        let f2 = keyboard.IsKeyPressed Key.F2
+
+        if f2 && not padDebugLatch then
+            padDebug <- not padDebug
+
+        padDebugLatch <- f2
 
         let machinePosition =
             match world.Machine with
@@ -358,29 +491,64 @@ let main args =
 
         loadLatch <- f9
 
-        // M toggles the machine menu; 1/2/3 swap rigs.
+        // M (or Y / Triangle) toggles the machine menu; 1/2/3 swap rigs.
         let mKey = keyboard.IsKeyPressed Key.M
+        let padMenuPress = padActions.Menu && not padMenuLatch
 
-        if mKey && not menuLatch then
+        if (mKey && not menuLatch) || padMenuPress then
             menuOpen <- not menuOpen
 
+            if menuOpen then
+                menuSelection <-
+                    match world.Machine with
+                    | Some m when m.Rig.Spec.Name = "TB216" -> 0
+                    | Some m when m.Rig.Spec.Name.Contains "320" -> 2
+                    | _ -> 1
+
         menuLatch <- mKey
+        padMenuLatch <- padActions.Menu
 
         // H opens a compact control reference. Start with it visible so the
         // simulator's two-stick controls are discoverable without a README.
         let hKey = keyboard.IsKeyPressed Key.H
+        let padHelpPress = padActions.Help && not padHelpLatch
 
-        if hKey && not helpLatch then
+        if (hKey && not helpLatch) || padHelpPress then
             helpOpen <- not helpOpen
 
         helpLatch <- hKey
+        padHelpLatch <- padActions.Help
 
         if menuOpen then
+            // Pad navigation: D-pad moves the selection, bottom face button or
+            // Start takes it. Keyboard numbers still work as before.
+            let nav =
+                if padState.DpadDown then 1
+                elif padState.DpadUp then -1
+                else 0
+
+            if nav <> 0 && not padNavLatch then
+                menuSelection <- (menuSelection + nav + 3) % 3
+
+            padNavLatch <- nav <> 0
+
+            let padConfirm = (padState.FaceBottom || padState.Start) && not padConfirmLatch
+            padConfirmLatch <- padState.FaceBottom || padState.Start
+
             let pick =
-                if keyboard.IsKeyPressed Key.Number1 then Some Tuning.tb216Rig
-                elif keyboard.IsKeyPressed Key.Number2 then Some Tuning.u17Rig
-                elif keyboard.IsKeyPressed Key.Number3 then Some Tuning.cat320Rig
-                else None
+                if keyboard.IsKeyPressed Key.Number1 then
+                    Some Tuning.tb216Rig
+                elif keyboard.IsKeyPressed Key.Number2 then
+                    Some Tuning.u17Rig
+                elif keyboard.IsKeyPressed Key.Number3 then
+                    Some Tuning.cat320Rig
+                elif padConfirm then
+                    match menuSelection with
+                    | 0 -> Some Tuning.tb216Rig
+                    | 2 -> Some Tuning.cat320Rig
+                    | _ -> Some Tuning.u17Rig
+                else
+                    None
 
             match pick with
             | Some rig ->
@@ -390,8 +558,9 @@ let main args =
 
         // P toggles ISO/SAE (edge-latched, persisted).
         let pKey = keyboard.IsKeyPressed Key.P
+        let padPatternPress = padActions.PatternToggle && not padPatternLatch
 
-        if pKey && not patternToggleLatch then
+        if (pKey && not patternToggleLatch) || padPatternPress then
             settings <-
                 { settings with
                     ControlPattern =
@@ -403,6 +572,7 @@ let main args =
             Settings.save settings
 
         patternToggleLatch <- pKey
+        padPatternLatch <- padActions.PatternToggle
 
         let machineInput =
             if menuOpen || helpOpen then
@@ -438,47 +608,32 @@ let main args =
                         LeftTrack = axis Key.E Key.Q
                         RightTrack = axis Key.C Key.Z }
 
-                if input.Gamepads.Count > 0 then
-                    let pad = input.Gamepads.[0]
+                if padConnected then
+                    // Mapping and signs live in Core/PadMapping.fs (tested).
+                    let mapped =
+                        PadMapping.toFrame settings.ControlPattern settings.GamepadDeadzone padState
 
-                    let dead (value: float32) =
-                        if MathF.Abs value < settings.GamepadDeadzone then 0.0f else value
-
-                    // GLFW/SDL stick convention: X positive right, Y positive
-                    // DOWN. The machine's convention is the opposite for every
-                    // axis except bucket, hence the signs below. (Hardware
-                    // check: F2 shows raw axes; see docs/controls-gamepad.md.)
-                    let leftX = dead pad.Thumbsticks.[0].X
-                    let leftY = dead pad.Thumbsticks.[0].Y
-                    let rightX = dead pad.Thumbsticks.[1].X
-                    let rightY = dead pad.Thumbsticks.[1].Y
-
-                    // Shared axes: left-X swing, right-X bucket. ISO: left-Y
-                    // stick / right-Y boom; SAE swaps the Y axes.
-                    let stickY, boomY =
-                        if settings.ControlPattern = ControlPattern.Iso then
-                            leftY, rightY
+                    // Camera mode: the right stick is looking, so the axis it
+                    // would otherwise drive (bucket + boom in ISO, bucket +
+                    // arm in SAE) is blanked. Swing, the other Y and the
+                    // tracks stay live.
+                    let mapped =
+                        if cameraMode then
+                            match settings.ControlPattern with
+                            | ControlPattern.Sae -> { mapped with Stick = 0.0f; Bucket = 0.0f }
+                            | _ -> { mapped with Boom = 0.0f; Bucket = 0.0f }
                         else
-                            rightY, leftY
+                            mapped
 
-                    // Triggers drive tracks forward, bumpers reverse.
-                    let trigger (value: float32) = MathF.Max(value, 0.0f)
-
-                    let trackLeft =
-                        trigger pad.Triggers.[0].Position
-                        - (if pad.Buttons.[int ButtonName.LeftBumper].Pressed then 1.0f else 0.0f)
-
-                    let trackRight =
-                        trigger pad.Triggers.[1].Position
-                        - (if pad.Buttons.[int ButtonName.RightBumper].Pressed then 1.0f else 0.0f)
+                    let mix (a: float32) (b: float32) = Math.Clamp(a + b, -1.0f, 1.0f)
 
                     { keyboardFrame with
-                        Swing = keyboardFrame.Swing - leftX
-                        Stick = keyboardFrame.Stick - stickY
-                        Boom = keyboardFrame.Boom + boomY
-                        Bucket = keyboardFrame.Bucket + rightX
-                        LeftTrack = keyboardFrame.LeftTrack + trackLeft
-                        RightTrack = keyboardFrame.RightTrack + trackRight }
+                        Swing = mix keyboardFrame.Swing mapped.Swing
+                        Stick = mix keyboardFrame.Stick mapped.Stick
+                        Boom = mix keyboardFrame.Boom mapped.Boom
+                        Bucket = mix keyboardFrame.Bucket mapped.Bucket
+                        LeftTrack = mix keyboardFrame.LeftTrack mapped.LeftTrack
+                        RightTrack = mix keyboardFrame.RightTrack mapped.RightTrack }
                 else
                     keyboardFrame
 
@@ -825,6 +980,25 @@ let main args =
             hud.Text(cx + 14.0f * u, cy + 189.0f * u, u * 0.62f, muted, "F5 SAVE   F9 LOAD")
             hud.Text(cx + 217.0f * u, cy + 12.0f * u, u * 0.72f, orange, "H CLOSE")
 
+        if helpOpen && padConnected then
+            let u = uiScale
+            let cx = float32 size.X * 0.5f - 90.0f * u
+            let cy = float32 size.Y * 0.5f - 50.0f * u
+            let struct (_, _, _, topGlyph) = faceNames ()
+
+            hud.Solid(cx, cy + 200.0f * u, 240.0f * u, 74.0f * u, Vector4(0.04f, 0.04f, 0.05f, 0.82f))
+            hud.Text(cx + 12.0f * u, cy + 208.0f * u, u * 0.85f, orange, "GAMEPAD")
+
+            let line row (keys: string) (label: string) =
+                let y = cy + (220.0f + float32 row * 12.0f) * u
+                hud.Text(cx + 12.0f * u, y, u * 0.7f, orange, keys)
+                hud.Text(cx + 78.0f * u, y, u * 0.7f, white, label)
+
+            line 0 "L STICK" "SWING / ARM"
+            line 1 "R STICK" "BUCKET / BOOM"
+            line 2 "LT RT" "DRIVE   LB RB REVERSE"
+            line 3 topGlyph "MACHINES   L3 CAMERA   F2 RAW"
+
         if menuOpen then
             let cx = float32 size.X * 0.5f - 90.0f * uiScale
             let cy = float32 size.Y * 0.5f - 50.0f * uiScale
@@ -837,18 +1011,75 @@ let main args =
                 | None -> ""
 
             let entry (index: int) (label: string) (name: string) =
+                let selected = index = menuSelection && padConnected
+
                 let color =
-                    if name = current then
+                    if name = current || selected then
                         orange
                     else
                         Vector4(0.85f, 0.85f, 0.85f, 0.85f)
 
-                hud.Text(cx + 12.0f * uiScale, cy + (26.0f + float32 index * 16.0f) * uiScale, uiScale * 0.9f, color, label)
+                let text = if selected then "> " + label else label
+
+                hud.Text(cx + 12.0f * uiScale, cy + (26.0f + float32 index * 16.0f) * uiScale, uiScale * 0.9f, color, text)
 
             entry 0 "1  TAKEUCHI TB216" "TB216"
             entry 1 "2  KUBOTA U17" "U17"
             entry 2 "3  CAT 320" "Cat 320"
-            hud.Text(cx + 12.0f * uiScale, cy + 78.0f * uiScale, uiScale * 0.65f, Vector4(0.7f, 0.7f, 0.7f, 0.7f), "M CLOSE")
+            let close =
+                if padConnected then "M / Y CLOSE   D-PAD + A PICK" else "M CLOSE"
+
+            hud.Text(cx + 12.0f * uiScale, cy + 78.0f * uiScale, uiScale * 0.65f, Vector4(0.7f, 0.7f, 0.7f, 0.7f), close)
+
+        // F2: raw pad state. Deliberately unformatted numbers so a stick that
+        // reads +0.7 when pushed up is obvious at a glance.
+        if padDebug then
+            let u = uiScale
+            let x = 10.0f * u
+            let mutable y = 150.0f * u
+
+            let line (text: string) (color: Vector4) =
+                hud.Text(x, y, u * 0.7f, color, text)
+                y <- y + 10.0f * u
+
+            let white = Vector4(0.95f, 0.95f, 0.93f, 1.0f)
+            let dim = Vector4(0.75f, 0.75f, 0.72f, 0.9f)
+            let hot = Vector4(1.0f, 0.62f, 0.2f, 1.0f)
+
+            hud.Solid(x - 6.0f * u, y - 6.0f * u, 190.0f * u, (if padConnected then 132.0f else 40.0f) * u, Vector4(0.03f, 0.03f, 0.04f, 0.85f))
+
+            line "PAD RAW  F2" hot
+
+            if padConnected then
+                line (padName.Substring(0, min 26 padName.Length)) dim
+
+                line
+                    $"LX %.2f{padState.LeftX}  LY %.2f{padState.LeftY}"
+                    (if padState.LeftX <> 0.0f || padState.LeftY <> 0.0f then white else dim)
+
+                line
+                    $"RX %.2f{padState.RightX}  RY %.2f{padState.RightY}"
+                    (if padState.RightX <> 0.0f || padState.RightY <> 0.0f then white else dim)
+
+                line $"LT %.2f{padState.LeftTrigger}  RT %.2f{padState.RightTrigger}" white
+
+                line $"LB {padState.LeftBumper}  RB {padState.RightBumper}" dim
+                line $"A {padState.FaceBottom}  B {padState.FaceRight}  X {padState.FaceLeft}  Y {padState.FaceTop}" dim
+                line $"DPAD {padState.DpadUp}{padState.DpadDown}{padState.DpadLeft}{padState.DpadRight}  L3 {padState.LeftStickClick}  R3 {padState.RightStickClick}" dim
+                line $"START {padState.Start}  BACK {padState.Back}" dim
+
+                let pattern = if settings.ControlPattern = ControlPattern.Iso then "ISO" else "SAE"
+                let cam = if cameraMode then "CAMERA MODE" else "MACHINE MODE"
+                line $"{pattern}  {cam}" hot
+            elif input.Joysticks.Count > 0 then
+                // GLFW only reports a pad as a gamepad when it has a mapping in
+                // the bundled database. A raw joystick here means the pad is
+                // seen but unmapped, which is a different problem from "not
+                // plugged in" and needs a different fix.
+                line "JOYSTICK PRESENT, UNMAPPED" hot
+                line (input.Joysticks.[0].Name.Substring(0, min 26 input.Joysticks.[0].Name.Length)) dim
+            else
+                line "NO GAMEPAD DETECTED" dim
 
         hud.End()
 

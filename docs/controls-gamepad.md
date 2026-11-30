@@ -1,11 +1,12 @@
 # Gamepad controls — investigation and plan
 
-Status: **investigation.** One keyboard bug fixed (see §1). The pad mapping
-below is a proposal, not implemented.
+Status: **implemented** (mapping, buttons, camera mode, raw-input overlay).
+One hardware pass is still needed to confirm the axis signs on a real pad —
+see §6.
 
 ---
 
-## 1. What already exists (and what was broken)
+## 1. What was there (and what was broken)
 
 Gamepad support is **already in the shell**, in `src/Gravemaskin/Program.fs`
 around the `input.Gamepads` block: thumbsticks drive swing/stick/boom/bucket
@@ -15,9 +16,9 @@ is a *repair and finish* job, not a new subsystem. What is missing is buttons
 (machine menu, camera), glyphs, hot-plug handling, and any way to see what the
 pad is actually reporting.
 
-Three sign errors were found. The keyboard ones are fixed and covered by tests
-in `MachineTests`; the pad ones are fixed in the same commit but need one
-hardware confirmation (see §6).
+Five sign errors were found. All are fixed; the two keyboard ones are covered
+by `MachineTests`, and the pad mapping is covered by `PadMappingTests`. The pad
+Y-axis sign still needs one hardware confirmation (see §6).
 
 | Input | Was | Should be | Why |
 | --- | --- | --- | --- |
@@ -130,33 +131,31 @@ Pick the glyph set from the name with a substring match and default to Xbox.
 
 ---
 
-## 5. How it would be implemented
+## 5. How it was implemented
 
 The bug hunt above is the argument for this shape: **the mapping must be a pure,
 tested function, not inline in the frame loop.**
 
-1. **`Core/Input/PadMapping.fs`** — a struct `PadState` (four stick axes, two
-   triggers 0…1, two bumper flags, face/d-pad/start/back bits) plus
-   `PadMapping.toFrame : ControlPattern -> deadzone -> PadState -> InputFrame`
-   and `PadMapping.actions : PadState -> PadActions` (menu, camera, help,
-   pattern toggle, as edge-latched flags). `ControlPattern` moves from
-   `Settings.fs` to Core so the mapping is testable without the shell.
-2. **Tests** (`PadMappingTests.fs`) — one per axis per pattern: the sign
-   contract for swing/stick/boom/bucket in ISO *and* SAE, trigger → track
-   speed, bumper → reverse, deadzone behaviour, clamping when keyboard and pad
-   disagree, and edge-latching of the menu/camera buttons. These are the tests
-   that would have caught the inversion.
-3. **Shell wiring** — read `input.Gamepads.[0]`, build `PadState`, call the
-   mapper, add to the keyboard frame (clamped, not summed past ±1). Re-read the
-   gamepad list on `IInputContext.ConnectionChanged` so hot-plug works; today
-   the list is captured once.
-4. **UI** — glyph-aware help overlay (Xbox/PS wording from the device name);
-   Y/Triangle drives the existing `menuOpen`; L3/R3 camera; D-pad ISO/SAE.
-5. **Verification harness** — an **F2 raw-input overlay**: every axis value and
-   pressed button, live. Five seconds of looking at it confirms or refutes the
-   Y-axis convention, the trigger indices, and which physical button the pad
-   reports for Triangle. This is worth building *first*, because it converts
-   every remaining sign question into an observation instead of an argument.
+1. **`Core/PadMapping.fs`** — `PadState` (four stick axes, two triggers 0…1,
+   bumpers, positional face buttons, d-pad, start/back, stick clicks),
+   `PadMapping.toFrame`, `PadMapping.actions`, `PadMapping.cameraDelta`.
+   `ControlPattern` moved from `Settings.fs` into `Domain.fs` so the mapping is
+   testable without the shell. Done.
+2. **Tests** (`PadMappingTests.fs`, 9 cases) — the sign contract for
+   swing/stick/boom/bucket in ISO *and* SAE, trigger → track speed, bumper →
+   reverse and bumper-over-trigger, radial deadzone with rescaling, and button
+   semantics. Done.
+3. **Shell wiring** — reads `input.Gamepads.[0]` every frame, builds `PadState`
+   and mixes it into the keyboard frame with a clamp. Hot-plug relies on the
+   backend updating that list; the raw overlay reports a pad that appears only
+   as an unmapped joystick, which is the case that needs a different fix.
+4. **UI** — gamepad help panel with device-appropriate names (A/B/X/Y or
+   Cross/Circle/Square/Triangle, from `IGamepad.Name`); Y/Triangle toggles the
+   machine menu, D-pad + A/Cross selects, L3 toggles camera mode, R3 resets the
+   camera, Back toggles help, D-pad up toggles ISO/SAE. Done.
+5. **Verification harness** — **F2 raw-input overlay**: every axis value and
+   pressed button, live, plus the detected device name, and an explicit
+   "joystick present, unmapped" state. Done.
 6. **Rumble** — only if `VibrationMotors.Count > 0`: low continuous on
    `HydraulicStall`, a sharp pulse on `RockStruck`, a light buzz on `TrackSlip`.
 
@@ -165,16 +164,25 @@ Sequencing: (5) overlay → (1)+(2) pure mapping with tests → (3) wiring →
 
 ---
 
-## 6. What I need from you
+## 6. The one hardware pass that is still needed
 
-1. **Confirm the reverse behaviour**: accept binary reverse (genre standard),
-   or have a bumper act as a reverse gear that the trigger modulates?
-2. **Camera on L3/R3** — yes? Construction Simulator uses L3, so it is the
-   genre convention, but it is also easy to hit by accident while swinging.
-3. **Which pad do you actually have?** If it is a DualSense, I will prioritise
-   the PlayStation glyph path and check `Name` detection against your device.
-4. **Do you want the raw-input overlay permanently** (behind F2) for
-   diagnostics, or only during bring-up?
+Plug each pad in, press **F2**, and check one thing per pad:
 
-Once the pad is plugged in, one pass with the overlay answers every remaining
-question in §1 and §4.
+1. Push the left stick **right** — Swing must go negative on screen (the house
+   turns right) and the overlay's `LX` must be positive. If the house turns the
+   wrong way, the pad's X is inverted relative to GLFW's documented convention.
+2. Push the left stick **forward** — the overlay's `LY` must be negative and the
+   arm must extend away. If `LY` is positive when pushed away, the backend is
+   reporting Y up and the four stick signs in `PadMapping.toFrame` need the
+   opposite polarity.
+3. Squeeze LT and RT — `LT`/`RT` must rise and the tracks must drive forward.
+4. Press the top face button — the machine menu must open (proves Y vs
+   Triangle positional mapping and the button index).
+5. Press L3 — camera mode; the right stick then orbits, and the bucket/boom
+   axis stops responding until L3 is pressed again.
+
+Anything that reads backwards is a one-line change in `PadMapping.toFrame`,
+covered by a test once the correct polarity is known.
+
+Settled by your answers: binary reverse is accepted; camera is on L3/R3; the
+overlay stays behind F2.

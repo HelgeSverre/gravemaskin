@@ -17,6 +17,7 @@
     <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="TestKit.fs" />
     <Compile Include="FeeTests.fs" />
+    <Compile Include="PadMappingTests.fs" />
     <Compile Include="CoreTests.fs" />
     <Compile Include="SoilTests.fs" />
     <Compile Include="MoistureTests.fs" />

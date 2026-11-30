@@ -56,6 +56,11 @@ module Domain =
           DigDepth: float32<m>
           Reach: float32<m> }
 
+    /// Which lever pattern the two sticks follow (ISO 10968 / SAE J1177).
+    type ControlPattern =
+        | Iso = 0
+        | Sae = 1
+
     [<Flags>]
     type InputButtons =
         | None = 0

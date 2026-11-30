@@ -3,10 +3,7 @@ namespace Gravemaskin.Shell
 open System
 open System.IO
 open System.Text.Json
-
-type ControlPattern =
-    | Iso = 0
-    | Sae = 1
+open Gravemaskin
 
 [<CLIMutable>]
 type GameSettings =
