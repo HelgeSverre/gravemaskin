@@ -286,8 +286,6 @@ module Telemetry =
           "bodies", (fun s -> float s.BodyCount)
           "packets", (fun s -> float s.ClumpCount) ]
 
-    let columnNames = columns |> List.map fst |> Array.ofList
-
     /// FNV-1a over every numeric column. Two runs of a scenario must agree
     /// bit-for-bit when the fixed-rate determinism promise holds.
     let hash (sample: TelemetrySample) (sink: byref<uint64>) =

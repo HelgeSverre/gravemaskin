@@ -58,10 +58,6 @@ module Columns =
         let values = get columns name
         if values.Length = 0 then 0.0 else values.[0]
 
-    let mean (columns: Dictionary<string, float[]>) (name: string) =
-        let values = get columns name
-        if values.Length = 0 then 0.0 else Array.average values
-
     /// Share of samples (where `gate` exceeds `gateThreshold`) whose `name`
     /// is below `valueThreshold`. Used for "how often is the cut limited".
     let shareBelow (columns: Dictionary<string, float[]>) (name: string) (gate: string) (gateThreshold: float) (valueThreshold: float) =

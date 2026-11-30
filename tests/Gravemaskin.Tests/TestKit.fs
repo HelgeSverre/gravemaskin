@@ -27,6 +27,14 @@ module TestKit =
 
         last
 
+    /// Rigid slab, machine at the origin, settled for `ticks` so spawn sag and
+    /// contact resolution are done. Every machine-level test starts here.
+    let machineWorld (ticks: int) =
+        let world = Sim.createWorld defaultSeed
+        let machine = world.SpawnMachine(System.Numerics.Vector3.Zero)
+        stepAll ticks InputFrame.empty world |> ignore
+        world, machine
+
     /// Small soil world (16×16 m, 0.25 m cells, 2 m of soil) for fast tests.
     let smallSoilConfig =
         { CellSize = 0.25f

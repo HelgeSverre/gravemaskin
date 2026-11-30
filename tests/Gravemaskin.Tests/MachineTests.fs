@@ -14,13 +14,7 @@ let private input boom stick bucket swing trackL trackR =
         LeftTrack = trackL
         RightTrack = trackR }
 
-/// World on the rigid slab with a machine at the origin, settled for a
-/// second so spawn sag and contact resolution are done.
-let private machineWorld () =
-    let world = Sim.createWorld TestKit.defaultSeed
-    let machine = world.SpawnMachine(Vector3.Zero)
-    TestKit.stepAll 60 InputFrame.empty world |> ignore
-    world, machine
+let private machineWorld () = TestKit.machineWorld 60
 
 /// Apply a downward force (N) at the bucket tip during a step loop.
 let private stepWithTipLoad (world: World) (machine: Machine) (frame: InputFrame) (loadN: float32) (ticks: int) =

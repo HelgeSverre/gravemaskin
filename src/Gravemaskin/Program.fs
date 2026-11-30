@@ -206,14 +206,13 @@ let main args =
     let mutable statFps = 0.0f
     let mutable pitProgress = -1.0f
 
-    /// Face-button names for the connected device. Xbox pads, PS pads and
-    /// Switch pads report the same positional buttons; only the legend differs.
-    let faceNames () =
+    /// Name of the top face button for the connected device. Pads report the
+    /// same positional button; only the legend differs. (The help panel only
+    /// uses this one, so it returns one name rather than a tuple.)
+    let topFaceButtonName () =
         let name = pad.Name.ToLowerInvariant()
 
-        if name.Contains "xbox" then
-            struct ("A", "B", "X", "Y")
-        elif
+        if
             name.Contains "dualsense"
             || name.Contains "dualshock"
             || name.Contains "sony"
@@ -221,9 +220,9 @@ let main args =
             || name.Contains "ps4"
             || name.Contains "wireless controller"
         then
-            struct ("CROSS", "CIRCLE", "SQUARE", "TRIANGLE")
+            "TRIANGLE"
         else
-            struct ("A", "B", "X", "Y")
+            "Y"
 
     window.add_Load (fun () ->
         gl <- GL.GetApi window
@@ -885,7 +884,7 @@ let main args =
             let u = uiScale
             let cx = float32 size.X * 0.5f - 90.0f * u
             let cy = float32 size.Y * 0.5f - 50.0f * u
-            let struct (_, _, _, topGlyph) = faceNames ()
+            let topGlyph = topFaceButtonName ()
 
             hud.Solid(cx, cy + 200.0f * u, 240.0f * u, 74.0f * u, Vector4(0.04f, 0.04f, 0.05f, 0.82f))
             hud.Text(cx + 12.0f * u, cy + 208.0f * u, u * 0.85f, orange, "GAMEPAD")

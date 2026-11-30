@@ -5,11 +5,7 @@ open System.Numerics
 open Xunit
 open Gravemaskin
 
-let private machineWorld () =
-    let world = Sim.createWorld TestKit.defaultSeed
-    let machine = world.SpawnMachine(Vector3.Zero)
-    TestKit.stepAll 90 InputFrame.empty world |> ignore
-    world, machine
+let private machineWorld () = TestKit.machineWorld 90
 
 [<Fact>]
 let ``telemetry capture works on a world without soil`` () =

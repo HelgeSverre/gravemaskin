@@ -95,9 +95,6 @@ module Reference =
         let c = float32 (props.Cohesion / 1.0f<kPa>) * 1000.0f
         gamma * depth * depth * ng + c * depth * nc
 
-    /// Hydraulic cylinder force at relief for a given active area (N). (A)
-    let cylinderForce (pressure: float32) (area: float32) = pressure * area
-
     /// Ground pressure implied by the spec sheet: machine weight divided by
     /// the contact area the sheet's number implies. Used to recover the
     /// missing track geometry (length on ground × shoe width), not as a
