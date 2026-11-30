@@ -7,7 +7,7 @@ open System.Numerics
 /// McKyes 1985; used for buckets by Shen & Kushwaha 1998 and Holz et al.
 /// ISARC 2013).
 ///
-///     F = ½·γ·d²·N_γ + c·d·N_c        per metre of blade width
+///     F = γ·d²·N_γ + c·d·N_c + Q·N_q   per metre of blade width
 ///
 /// The N-factors are not the folded constants of the first implementation.
 /// They are obtained by solving the static equilibrium of the failure wedge
@@ -47,6 +47,7 @@ module Fee =
         (gamma: float32)
         (depth: float32)
         (cohesion: float32)
+        (surcharge: float32)
         =
         let sinB = MathF.Sin beta
 
@@ -76,9 +77,10 @@ module Fee =
             let px = nbx - tanDelta * fx
             let py = nby - tanDelta * fy
 
-            // ΣF = Np·R + Nb·P − W − C·e = 0
+            // ΣF = Np·R + Nb·P − W − C·e − (0, Q) = 0, where Q is the weight
+            // of the material piled on the failure wedge, per unit width.
             let bx = -cohesionForce * ex
-            let by = -weight - cohesionForce * ey
+            let by = -weight - cohesionForce * ey - surcharge
 
             let det = rx * py - px * ry
 
@@ -96,14 +98,16 @@ module Fee =
 
     /// Force per metre of width (N/m), minimised over the failure angle, for
     /// explicit material parameters: internal friction `phi` (rad), unit
-    /// weight `gamma` (N/m³), `cohesion` (Pa). `rho` is the rake measured from
-    /// the direction of travel (π/2 = a blade square to the cut, 0 = a plate
-    /// lying in the soil). Exposed because the analytic sweeps need to
-    /// separate the gravity and cohesion terms; gameplay never calls it.
+    /// weight `gamma` (N/m³), `cohesion` (Pa) and `surcharge` (N/m — the
+    /// weight of the material piled ahead, per unit width). `rho` is the rake
+    /// measured from the direction of travel (π/2 = a blade square to the cut,
+    /// 0 = a plate lying in the soil). Exposed because the analytic sweeps need
+    /// to separate the terms; gameplay reaches it through `resistance`.
     let forcePerWidth
         (phi: float32)
         (gamma: float32)
         (cohesion: float32)
+        (surcharge: float32)
         (rho: float32)
         (depth: float32)
         =
@@ -119,7 +123,7 @@ module Fee =
             let tanDelta = MathF.Tan delta
 
             let evaluate (beta: float32) =
-                wedge beta cotRho cosRho sinRho tanPhi tanDelta gamma depth cohesion
+                wedge beta cotRho cosRho sinRho tanPhi tanDelta gamma depth cohesion surcharge
 
             // Coarse scan for the failure angle, then refine around the best
             // sample. β* is smooth in depth and material, so this converges
@@ -162,7 +166,7 @@ module Fee =
     let cuttingForcePerWidth (props: SoilProperties) (rake: float32) (depth: float32) =
         let gamma = float32 props.BankDensity * 9.81f
         let cohesion = float32 (props.Cohesion / 1.0f<kPa>) * 1000.0f
-        forcePerWidth props.FrictionAngle gamma cohesion rake depth
+        forcePerWidth props.FrictionAngle gamma cohesion 0.0f rake depth
 
     /// Resistance (N) for a bite of `depth` and `width` in the given material
     /// at its current compaction and moisture. `maxDepth` is the deepest bite
@@ -176,6 +180,7 @@ module Fee =
         (rake: float32)
         (compaction: byte)
         (moisture: byte)
+        (surcharge: float32)
         (maxDepth: float32)
         (depth: float32)
         (width: float32)
@@ -187,4 +192,4 @@ module Fee =
         else
             let gamma = Volume.density props compaction * 9.81f
             let cohesion = Moisture.effectiveCohesion props moisture * 1000.0f
-            forcePerWidth props.FrictionAngle gamma cohesion rake d * width
+            forcePerWidth props.FrictionAngle gamma cohesion surcharge rake d * width

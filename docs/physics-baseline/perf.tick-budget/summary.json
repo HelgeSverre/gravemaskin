@@ -7,8 +7,8 @@
   "timingRepetitions": 3,
   "sampleEvery": 10,
   "samples": 61,
-  "telemetryHash": "0x0b0f79929f82dc3a",
-  "stepMs": {"mean": 0.420138, "median": 0.537166, "p95": 0.731916, "max": 1.45375},
+  "telemetryHash": "0x08a939bd249681a2",
+  "stepMs": {"mean": 0.422105, "median": 0.546708, "p95": 0.683709, "max": 0.763084},
   "allocBytes": {"median": 0, "max": 584},
   "checks": [
     {"name": "body count", "expected": "BEPU bodies at end (all sets)", "measured": "5", "verdict": "info"},

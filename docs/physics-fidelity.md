@@ -1,8 +1,9 @@
 # Physical simulation fidelity — audit and plan
 
 Status: **Phase 0 (audit), Phase 1 (harness), Phase 2A (force-gated
-removal), Phase 2B (trial-wedge cutting) and Phase 2C (geometric bucket fill)
-complete.** §1 is the pre-change baseline; §1.5–§1.7 record each phase. Everything below is read out of the
+removal), Phase 2B (trial-wedge cutting), Phase 2C (geometric bucket fill) and
+the surcharge term complete.** §1 is the pre-change baseline; §1.5–§1.8 record
+each change. Everything below is read out of the
 code or measured with the harness in `tools/Gravemaskin.Experiments`.
 
 Reproduce the numbers:
@@ -206,7 +207,7 @@ Allocation stays at 0 B.
 
 ---
 
-## 1.7 After Phase 2C (current)
+## 1.7 After Phase 2C (superseded by §1.8)
 
 Bucket capacity is now the published bowl volume, and capture follows the
 swept soil instead of a constant kilogram-per-tick budget.
@@ -249,6 +250,38 @@ here:
   stroke, so this one coefficient drives the last remaining stall in the game.
   Replacing it with `N_q·Q` measured from the spoil ahead of the blade is the
   next cutting improvement.
+
+---
+
+## 1.8 After the surcharge term (current)
+
+The `1 + 0.5·fill` multiplier was the last tuned coefficient in the cutting
+path. It is gone: `Fee` now carries the published `Q·N_q` term, with `Q` the
+weight of the loose spoil actually piled on the ground just ahead of the lip,
+measured from the terrain each tick (`Soil.surchargeAhead`: top cell of the
+columns within 0.5 m of the bench point, loose only, per metre of blade width).
+
+| Observable | 2C (topsoil / clay) | now (topsoil / clay) |
+| --- | --- | --- |
+| Peak applied resistance | 4 453 / 3 847 N | 3 511 / 2 769 N |
+| Peak surcharge ahead of the lip | (implicit in fill ratio) | **1 585 / 1 837 N/m** |
+| Peak static load pressure | 12.5 / 13.9 MPa | 10.7 / **17.4** MPa |
+| Cutting ticks force-gated | 3.2 % / 0 % | 1.5 % / 5.7 % |
+| Sandbox tick, median (best of 3) | 0.54 ms | 0.55 ms |
+
+What it changes:
+
+- A clean face has **no** surcharge: the term only appears when the bucket is
+  actually pushing a berm, which is when the operator is bulldozing rather than
+  cutting.
+- The load now arrives *late* in the stroke, when the spoil is ahead of the lip.
+  Clay's peak hydraulic pressure rose (13.9 → 17.4 MPa) even though its peak
+  cutting force fell — the machine is loaded by the pile it made, not by a
+  fill-ratio multiplier.
+- Because `Q` is measured in newtons per metre of width, the term scales with
+  how much spoil is really there. There is no coefficient left to tune in the
+  cutting path; every remaining number is a soil property, a machine dimension,
+  or a published factor.
 
 ---
 
@@ -338,7 +371,7 @@ the velocity and the force path**.
 ### 3.3 Soil cutting — trial wedge (`Excavator/Fee.fs`)
 
 ```
-F/w = γ·d²·N_γ(φ, δ, ρ, β*) + c·d·N_c(φ, δ, ρ, β*)
+F/w = γ·d²·N_γ(φ, δ, ρ, β*) + c·d·N_c(φ, δ, ρ, β*) + Q·N_q(φ, δ, ρ, β*)
 ```
 
 There is **no ½** in front of the gravity term: the published N_γ carries the
@@ -352,8 +385,9 @@ rake from the bucket's pose (`Machine.BucketRake`), `δ = ⅔φ` (**E**). `γ` c
 from the actual density at the cell's compaction (so loose soil cuts more
 easily because it is lighter), `c` from `Moisture.effectiveCohesion`, `d` is
 clamped to `CutMaxDepth`, and the rake is clamped to 25°–70° where the
-closed forms and the derivation agree. Surcharge is still `× (1 + 0.5·fill)`
-(**G**) — the one remaining multiplier, standing in for N_q until Phase 2C.
+closed forms and the derivation agree. `Q` is the weight of the loose spoil on
+the ground within 0.5 m ahead of the lip, per metre of width, measured from the
+terrain each tick — not a multiplier on fill.
 
 The force is applied at the cutting edge along `−v̂`, low-passed by
 `FeeSmoothing = 0.25` per tick (≈ 55 ms time constant at 60 Hz), and only while
@@ -706,8 +740,7 @@ and agreement with the published N_γ to under 2 % for cohesionless soil.
   meaningful.
 - *Adhesion* (`N_a`): no `c_a` data exists, and inventing one would be exactly
   the arbitrary coefficient this plan forbids.
-- *Surcharge from the mass ahead of the blade*: still the `1 + 0.5·fill`
-  multiplier, now the only one left in the cutting path.
+- *Surcharge from the mass ahead of the blade*: **done** — see §1.8.
 - *Cutting-edge contact*: the tool is still not blocked by soil it cannot
   shear. With the corrected forces the machine is rarely limited anyway, but
   that is a consequence, not a fix.

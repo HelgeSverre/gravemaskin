@@ -146,13 +146,13 @@ module Analytic =
                           if gamma > 0.0f then
                               // N_gamma multiplies γ·d²: the closed form already
                               // carries the wedge-area factor, so there is no ½.
-                              Fee.forcePerWidth phi gamma 0.0f rho depth / (gamma * depth * depth)
+                              Fee.forcePerWidth phi gamma 0.0f 0.0f rho depth / (gamma * depth * depth)
                           else
                               0.0f
 
                       let modelCohesion =
                           if cohesion > 0.0f then
-                              Fee.forcePerWidth phi 0.0f cohesion rho depth / (cohesion * depth)
+                              Fee.forcePerWidth phi 0.0f cohesion 0.0f rho depth / (cohesion * depth)
                           else
                               0.0f
 

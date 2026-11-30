@@ -7,9 +7,9 @@
   "timingRepetitions": 1,
   "sampleEvery": 1,
   "samples": 420,
-  "telemetryHash": "0xf05c05c32c9557dd",
-  "stepMs": {"mean": 0.316314, "median": 0.256, "p95": 0.448667, "max": 9.83175},
-  "allocBytes": {"median": 0, "max": 12664},
+  "telemetryHash": "0xe28afffc3a5e23fd",
+  "stepMs": {"mean": 0.30914, "median": 0.26325, "p95": 0.361375, "max": 9.679959},
+  "allocBytes": {"median": 0, "max": 304},
   "checks": [
     {"name": "boom rises", "expected": "peak rate > 0.15 rad/s", "measured": "0.5831 rad/s", "verdict": "pass"},
     {"name": "boom angle increases", "expected": "> +0.3 rad over 6 s", "measured": "6.935E-06 -> 1.152 rad", "verdict": "pass"},

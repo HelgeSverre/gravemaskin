@@ -59,6 +59,7 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
     let mutable lastCutDepth = 0.0f
     let mutable lastCutAvailable = 0.0f
     let mutable lastCutGate = 0.0f
+    let mutable lastCutSurcharge = 0.0f
     // Hard ceiling on the applied soil reaction this tick. The smoothing must
     // not let the force exceed what the cylinders can deliver, or the soil
     // would push the machine harder than the machine pushes the soil.
@@ -161,6 +162,10 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
 
     /// Cutting force the implement cylinders could deliver at the last cut (N).
     member _.CutAvailable = lastCutAvailable
+
+    /// Weight of the loose spoil ahead of the lip at the last cut, per metre
+    /// of blade width (N/m) — the FEE surcharge term.
+    member _.CutSurcharge = lastCutSurcharge
 
     /// Events raised by the most recent Step; consume before stepping again.
     member _.Events: ResizeArray<GameEvent> = events
@@ -326,9 +331,20 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
 
                 let rake = m.BucketRake cutDirection
 
+                // Surcharge: the weight of the loose spoil piled on the ground
+                // just ahead of the lip, per metre of blade width. Replaces the
+                // old `1 + 0.5·fill` multiplier with the published N_q term
+                // driven by what is actually there.
+                let surcharge =
+                    if moving then
+                        Soil.surchargeAhead state ahead.X ahead.Z (0.5f * scale) m.CutWidth
+                    else
+                        0.0f
+
+                lastCutSurcharge <- surcharge
+
                 let demand =
-                    Fee.resistance props rake compByte moistByte m.CutMaxDepth depth m.CutWidth
-                    * (1.0f + Tuning.FeeSurchargeFactor * fill)
+                    Fee.resistance props rake compByte moistByte surcharge m.CutMaxDepth depth m.CutWidth
 
                 let available =
                     if speed > 1.0e-4f then m.AvailableForceAt(edge, cutDirection) else 0.0f
@@ -898,6 +914,7 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
             sample.CutResistance <- feeForce.Length()
             sample.CutAvailable <- lastCutAvailable
             sample.CutGate <- lastCutGate
+            sample.CutSurcharge <- lastCutSurcharge
             let struct (matByte, compByte, moistByte) = lastSoilSample
             sample.SoilMaterial <- float32 matByte
             sample.SoilCompaction <- float32 compByte

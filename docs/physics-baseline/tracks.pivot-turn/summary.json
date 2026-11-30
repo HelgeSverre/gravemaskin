@@ -7,8 +7,8 @@
   "timingRepetitions": 1,
   "sampleEvery": 1,
   "samples": 420,
-  "telemetryHash": "0x46f0b7ca4565f574",
-  "stepMs": {"mean": 0.096547, "median": 0.096209, "p95": 0.113083, "max": 0.176875},
+  "telemetryHash": "0x9193e8001b14434c",
+  "stepMs": {"mean": 0.092239, "median": 0.09025, "p95": 0.107917, "max": 0.168542},
   "allocBytes": {"median": 0, "max": 0},
   "checks": [
     {"name": "machine yaws", "expected": "|Δyaw| > 0.3 rad", "measured": "2.501 rad", "verdict": "pass"}

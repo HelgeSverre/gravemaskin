@@ -15,4 +15,4 @@ This directory holds the evidence behind the numbers in
 Per-tick samples are deliberately **not** committed: they are large and
 reproducible. Run `just experiments` and look in `experiments/out/`.
 
-Generated from commit `be8841a` on 2026-11-30T07:34:42Z by `just baseline`.
+Generated from commit `0dce410` on 2026-11-30T07:40:44Z by `just baseline`.

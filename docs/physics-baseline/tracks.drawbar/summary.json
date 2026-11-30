@@ -7,8 +7,8 @@
   "timingRepetitions": 1,
   "sampleEvery": 1,
   "samples": 360,
-  "telemetryHash": "0xd2c70713ea782289",
-  "stepMs": {"mean": 0.097403, "median": 0.096167, "p95": 0.117083, "max": 0.194541},
+  "telemetryHash": "0x7680190bab6003c1",
+  "stepMs": {"mean": 0.095501, "median": 0.0925, "p95": 0.121791, "max": 0.1995},
   "allocBytes": {"median": 0, "max": 0},
   "checks": [
     {"name": "machine reaches commanded speed", "expected": "within 10%", "measured": "1.089 vs 1.166 m/s", "verdict": "pass"},

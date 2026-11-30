@@ -265,3 +265,23 @@ Two remaining approximations, now explicit and next in line:
   cutting path, and it is what now lets a heaped bowl push a deep wet-sand cut
   over relief. Replacing it with N_q*Q from the spoil ahead of the blade is the
   next cutting improvement.
+
+## 2026-11-30 — Surcharge is measured, not multiplied
+
+`Tuning.FeeSurchargeFactor` (the `1 + 0.5·fill` multiplier) was the last tuned
+coefficient in the cutting path. It is replaced by the published `Q·N_q` term:
+`Soil.surchargeAhead` sums the weight of the loose soil in the top cell of the
+columns within 0.5 m of the bench point, per metre of blade width, and the wedge
+solution now carries that vertical load. The derivation yields N_q ~0.4-0.7 for
+these materials, so a 400 N/m berm adds 10-20% — a plausible magnitude, and it
+only appears when there is a berm to push.
+
+Measured: peak applied resistance 4453 -> 3511 N (topsoil) and 3847 -> 2769 N
+(clay), because the multiplier was inventing up to 50% while the real berm is
+smaller. Clay's peak hydraulic pressure rose 13.9 -> 17.4 MPa even so, because
+the load now arrives late in the stroke when the pile is in front of the lip.
+Gating stays under 6% of cutting ticks. Sandbox 0.547 ms median, 0 B allocation.
+
+New assertions in `FeeTests`: a berm adds resistance, no berm means no term,
+and heavier piles resist more. `cut_surcharge` is now a telemetry column and a
+figure in the dig scenarios.

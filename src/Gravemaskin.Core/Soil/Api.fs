@@ -53,6 +53,47 @@ module Soil =
     let ploughLoose (state: SoilState) (center: Vector3) (radius: float32) (removedByMaterial: float[]) =
         Carve.looseBowl state center radius removedByMaterial
 
+    /// Weight of loose spoil piled on the ground within `radius` of a point,
+    /// per metre of blade width (N/m) — the FEE surcharge term. Only the top
+    /// cell of each column counts: a deep loose layer is not a berm.
+    let surchargeAhead (state: SoilState) (x: float32) (z: float32) (radius: float32) (width: float32) =
+        let config = state.Config
+        let inv = 1.0f / config.CellSize
+        let x0 = max 0 (int ((x - radius) * inv))
+        let x1 = min (config.CellsX - 1) (int ((x + radius) * inv))
+        let z0 = max 0 (int ((z - radius) * inv))
+        let z1 = min (config.CellsZ - 1) (int ((z + radius) * inv))
+        let radiusSq = radius * radius
+        let mutable mass = 0.0
+
+        for cz in z0..z1 do
+            for cx in x0..x1 do
+                let dx = (float32 cx + 0.5f) * config.CellSize - x
+                let dz = (float32 cz + 0.5f) * config.CellSize - z
+
+                if dx * dx + dz * dz <= radiusSq then
+                    let column = state.ColumnIndex(cx, cz)
+
+                    let top =
+                        int (state.Heights.[column] / config.CellSize)
+                        |> max 0
+                        |> min (config.CellsY - 1)
+
+                    let index = state.Index(cx, top, cz)
+                    let occ = state.Occupancy.[index]
+
+                    // Loose only (compaction below the bank threshold): bank
+                    // is not spoil, and the berm is what the blade pushes.
+                    if occ > 0uy && state.Compaction.[index] < 128uy then
+                        mass <-
+                            mass
+                            + float (
+                                Volume.cellMass config occ state.Material.[index] state.Compaction.[index]
+                                / 1.0f<kg>
+                            )
+
+        float32 (mass * 9.81 / float (max width 0.1f))
+
     /// Material, compaction and moisture of the soil the cutting edge is
     /// actually in: the first occupied cell at or below `y` in that column.
     /// (The cell AT the edge is usually the one the last tick carved empty.)

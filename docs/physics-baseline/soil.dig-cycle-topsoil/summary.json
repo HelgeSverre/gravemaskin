@@ -7,17 +7,17 @@
   "timingRepetitions": 1,
   "sampleEvery": 2,
   "samples": 451,
-  "telemetryHash": "0x4d1d0458afc921bb",
-  "stepMs": {"mean": 0.711098, "median": 0.235375, "p95": 3.137416, "max": 9.316375},
+  "telemetryHash": "0x193766fe52e927e4",
+  "stepMs": {"mean": 0.697778, "median": 0.23725, "p95": 3.192625, "max": 9.252209},
   "allocBytes": {"median": 0, "max": 864},
   "checks": [
     {"name": "bucket fills", "expected": "> 20 kg", "measured": "44.8 kg", "verdict": "pass"},
-    {"name": "soil resists the cut", "expected": "peak FEE force > 0", "measured": "4453 N", "verdict": "pass"},
-    {"name": "mass is conserved end-to-end", "expected": "< 1e-6 relative", "measured": "4.28E-011", "verdict": "pass"},
+    {"name": "soil resists the cut", "expected": "peak FEE force > 0", "measured": "3511 N", "verdict": "pass"},
+    {"name": "mass is conserved end-to-end", "expected": "< 1e-6 relative", "measured": "5.12E-011", "verdict": "pass"},
     {"name": "soil reaction never exceeds available cutting force", "expected": "<= 1 N overshoot", "measured": "0 N", "verdict": "pass"},
-    {"name": "lowest column in probe region", "expected": "start was 2.0 m", "measured": "1.355 m", "verdict": "info"},
-    {"name": "mean force gate while cutting", "expected": "1 = unrestricted", "measured": "0.9894", "verdict": "info"},
-    {"name": "the machine is not force-limited here", "expected": "< 20% of cutting ticks gated", "measured": "3.175 percent", "verdict": "pass"},
-    {"name": "peak reaction / capability", "expected": "1.0 would mean saturated", "measured": "0.8112", "verdict": "info"}
+    {"name": "lowest column in probe region", "expected": "start was 2.0 m", "measured": "1.36 m", "verdict": "info"},
+    {"name": "mean force gate while cutting", "expected": "1 = unrestricted", "measured": "0.9962", "verdict": "info"},
+    {"name": "the machine is not force-limited here", "expected": "< 20% of cutting ticks gated", "measured": "1.471 percent", "verdict": "pass"},
+    {"name": "peak reaction / capability", "expected": "1.0 would mean saturated", "measured": "0.6601", "verdict": "info"}
   ]
 }

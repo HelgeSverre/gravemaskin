@@ -267,9 +267,6 @@ module Tuning =
     /// Low-pass on the dig resistance (per-tick lerp) so force never pops
     /// crossing cell boundaries.
     let FeeSmoothing = 0.25f
-    /// Surcharge: a loaded bucket bulldozes the soil it can no longer
-    /// swallow, so resistance climbs with fill (×1.5 when heaped).
-    let FeeSurchargeFactor = 0.5f
     /// Cutting geometry for the U17-class bucket (Scale 1): blade width and
     /// the cut bowl's radius under the edge. Bigger rigs scale the width
     /// linearly and the bowl by √scale, cutting at several points along

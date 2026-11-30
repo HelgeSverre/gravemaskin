@@ -121,6 +121,8 @@ type TelemetrySample() =
     member val CutAvailable = 0.0f with get, set
     /// Share of the bite actually taken (0..1): available ÷ demand, clamped.
     member val CutGate = 0.0f with get, set
+    /// Weight of loose spoil ahead of the lip (N/m) — the FEE surcharge term.
+    member val CutSurcharge = 0.0f with get, set
     /// Material byte / compaction / moisture sampled at the cutting face.
     member val SoilMaterial = 0.0f with get, set
     member val SoilCompaction = 0.0f with get, set
@@ -242,6 +244,7 @@ module Telemetry =
           "cut_force", (fun s -> float s.CutResistance)
           "cut_available", (fun s -> float s.CutAvailable)
           "cut_gate", (fun s -> float s.CutGate)
+          "cut_surcharge", (fun s -> float s.CutSurcharge)
           "soil_mat", (fun s -> float s.SoilMaterial)
           "soil_comp", (fun s -> float s.SoilCompaction)
           "soil_moist", (fun s -> float s.SoilMoisture)

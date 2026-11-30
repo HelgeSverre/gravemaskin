@@ -470,6 +470,7 @@ module Scenarios =
             [ PlotSpec.ofTime "Cutting depth below the bench" "m" [ "cut_depth" ]
               PlotSpec.ofTime "Cutting force: capability vs applied reaction" "N" [ "cut_available"; "cut_force" ]
               PlotSpec.ofTime "Share of the bite the machine can shear" "0..1" [ "cut_gate" ]
+              PlotSpec.ofTime "Spoil surcharge ahead of the lip" "N/m" [ "cut_surcharge" ]
               PlotSpec.ofTime "Payload absorbed into the bucket" "kg" [ "payload_kg" ]
               PlotSpec.ofTime "Tip height against local surface height" "m" [ "tip_y"; "surface_tip" ]
               PlotSpec.ofTime "Track slip while digging" "ratio" [ "slip"; "slipping" ] ]

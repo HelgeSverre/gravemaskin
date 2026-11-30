@@ -67,8 +67,8 @@ let ``cohesionless cutting force matches the published N factor`` () =
 [<Fact>]
 let ``cutting force scales linearly with blade width`` () =
     let props = Tuning.soil Clay
-    let wide = Fee.resistance props 0.8f 255uy 0uy 0.6f 0.3f 1.0f
-    let narrow = Fee.resistance props 0.8f 255uy 0uy 0.6f 0.3f 0.5f
+    let wide = Fee.resistance props 0.8f 255uy 0uy 0.0f 0.6f 0.3f 1.0f
+    let narrow = Fee.resistance props 0.8f 255uy 0uy 0.0f 0.6f 0.3f 0.5f
     Assert.True(abs (wide - 2.0f * narrow) < 1.0e-3f * max wide 1.0f, $"{wide} vs 2 × {narrow}")
 
 [<Fact>]
@@ -86,8 +86,8 @@ let ``the cohesion term is linear in depth`` () =
     let props = Tuning.soil Clay
     let c = float32 (props.Cohesion / 1.0f<kPa>) * 1000.0f
     let rake = 0.8f
-    let shallow = Fee.forcePerWidth props.FrictionAngle 0.0f c rake 0.1f
-    let deep = Fee.forcePerWidth props.FrictionAngle 0.0f c rake 0.2f
+    let shallow = Fee.forcePerWidth props.FrictionAngle 0.0f c 0.0f rake 0.1f
+    let deep = Fee.forcePerWidth props.FrictionAngle 0.0f c 0.0f rake 0.2f
     Assert.True(abs (deep / shallow - 2.0f) < 0.08f, $"ratio {deep / shallow} for a pure cohesion term")
 
 [<Fact>]
@@ -120,15 +120,15 @@ let ``loose soil cuts more easily than bank`` () =
     // The only difference is density, so this also checks that the old
     // compaction multiplier is gone rather than double-counted.
     let props = Tuning.soil Gravel
-    let bank = Fee.resistance props 0.8f 255uy 0uy 0.6f 0.3f 0.6f
-    let loose = Fee.resistance props 0.8f 0uy 0uy 0.6f 0.3f 0.6f
+    let bank = Fee.resistance props 0.8f 255uy 0uy 0.0f 0.6f 0.3f 0.6f
+    let loose = Fee.resistance props 0.8f 0uy 0uy 0.0f 0.6f 0.3f 0.6f
     Assert.True(loose < bank * 0.95f, $"loose {loose} N vs bank {bank} N")
 
 [<Fact>]
 let ``nothing is removed or resisted at zero depth`` () =
     let props = Tuning.soil Topsoil
     Assert.Equal(0.0f, Fee.cuttingForcePerWidth props 0.8f 0.0f)
-    Assert.Equal(0.0f, Fee.resistance props 0.8f 255uy 0uy 0.6f -0.1f 0.6f)
+    Assert.Equal(0.0f, Fee.resistance props 0.8f 255uy 0uy 0.0f 0.6f -0.1f 0.6f)
 
 [<Fact>]
 let ``the rake is clamped into the model's valid range`` () =
@@ -149,3 +149,51 @@ let ``cutting force is bounded across every material and rake`` () =
 
             Assert.True(Single.IsFinite force, $"{material} rake {rakeDeg} was not finite")
             Assert.InRange(force, 0.0f, 100_000.0f)
+
+[<Fact>]
+let ``spoil piled ahead of the blade adds surcharge resistance`` () =
+    // Phase 2D: the last tuned coefficient in the cutting path (a
+    // `1 + 0.5·fill` multiplier) is replaced by the published N_q term,
+    // driven by the weight of the loose soil actually in front of the lip.
+    let props = Tuning.soil DrySand
+    let rake = 0.8f
+    let depth = 0.3f
+    let clean = Fee.cuttingForcePerWidth props rake depth
+
+    let withBerm =
+        Fee.forcePerWidth props.FrictionAngle (float32 props.BankDensity * 9.81f) 0.0f 400.0f rake depth
+
+    Assert.True(withBerm > clean, $"a berm must add resistance: {withBerm} vs {clean} N/m")
+    // N_q is O(1) for sand, so a 400 N/m surcharge cannot triple the force.
+    Assert.InRange(withBerm / clean, 1.02f, 3.0f)
+
+[<Fact>]
+let ``no spoil ahead means no surcharge term`` () =
+    let props = Tuning.soil Topsoil
+    let rake = 0.8f
+    let depth = 0.25f
+
+    let cohesion = float32 (props.Cohesion / 1.0f<kPa>) * 1000.0f
+
+    let withZero =
+        Fee.forcePerWidth
+            props.FrictionAngle
+            (float32 props.BankDensity * 9.81f)
+            cohesion
+            0.0f
+            rake
+            depth
+
+    Assert.Equal(Fee.cuttingForcePerWidth props rake depth, withZero)
+
+[<Fact>]
+let ``surcharge resistance grows with the pile`` () =
+    let props = Tuning.soil Gravel
+    let rake = 0.7f
+    let depth = 0.25f
+
+    let force (q: float32) =
+        Fee.forcePerWidth props.FrictionAngle (float32 props.BankDensity * 9.81f) 0.0f q rake depth
+
+    Assert.True(force 800.0f > force 300.0f, "a heavier berm must resist more")
+    Assert.True(force 300.0f > force 0.0f)
