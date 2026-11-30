@@ -9,6 +9,7 @@
     <Compile Include="Font.fs" />
     <Compile Include="Hud.fs" />
     <Compile Include="Settings.fs" />
+    <Compile Include="PadSession.fs" />
     <Compile Include="Audio.fs" />
     <Compile Include="MachineMesh.fs" />
     <Compile Include="Renderer.fs" />

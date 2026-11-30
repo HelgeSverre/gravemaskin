@@ -1,0 +1,122 @@
+namespace Gravemaskin.Shell
+
+open System
+open System.Collections.Generic
+open System.Numerics
+open Gravemaskin
+open Silk.NET.Input
+
+/// Edge-triggered pad buttons for one frame. Returned from `Poll` so the caller
+/// decides what a press means; held buttons never repeat.
+[<Struct>]
+type PadEvents =
+    { ResetCamera: bool
+      /// -1 / 0 / +1: the menu cursor moved this frame.
+      Navigate: int
+      Confirm: bool }
+
+/// The shell's view of one gamepad: which device, what it reports, what its
+/// buttons mean this frame, and whether the right stick is driving the camera.
+///
+/// These facts are only meaningful together — camera mode without a pad is a
+/// lie, and a button action without a pad is noise — so they live in one object
+/// instead of as loose mutables threaded through the frame loop. The *value*
+/// the pad reports is still `PadState`, a flat struct record: the fields are
+/// its shape, and naming them is what keeps the sign conventions testable.
+type PadSession() =
+    let cameraToggle = Latch()
+    let resetCameraToggle = Latch()
+    let navToggle = Latch()
+    let confirmToggle = Latch()
+
+    let mutable state = PadState.empty
+    let mutable actions = PadMapping.unmapped
+    let mutable name = ""
+    let mutable connected = false
+    let mutable cameraMode = false
+
+    /// Latest raw reading (zeroes when disconnected).
+    member _.State = state
+    /// Semantic buttons for this frame (all false when disconnected).
+    member _.Actions = actions
+    /// Device name, as the platform reports it. Empty when disconnected.
+    member _.Name = name
+    member _.IsConnected = connected
+    /// L3 toggle: the right stick orbits the camera instead of the implement.
+    member _.CameraMode = cameraMode
+
+    /// X position (0…1) for a thumbstick, or zero when the backend reports
+    /// fewer axes than expected.
+    static member private Thumbstick(pad: IGamepad, index: int) =
+        if index < pad.Thumbsticks.Count then
+            let value = pad.Thumbsticks.[index]
+            Vector2(value.X, value.Y)
+        else
+            Vector2.Zero
+
+    static member private Trigger(pad: IGamepad, index: int) =
+        if index < pad.Triggers.Count then
+            MathF.Max(0.0f, pad.Triggers.[index].Position)
+        else
+            0.0f
+
+    static member private Pressed(pad: IGamepad, button: ButtonName) =
+        let index = int button
+        index < pad.Buttons.Count && pad.Buttons.[index].Pressed
+
+    /// Positional face buttons: Xbox A/B/X/Y are also PS Cross/Circle/Square/
+    /// Triangle, so one set of fields serves both consoles.
+    static member private Read(pad: IGamepad) : PadState =
+        let left = PadSession.Thumbstick(pad, 0)
+        let right = PadSession.Thumbstick(pad, 1)
+
+        { LeftX = left.X
+          LeftY = left.Y
+          RightX = right.X
+          RightY = right.Y
+          LeftTrigger = PadSession.Trigger(pad, 0)
+          RightTrigger = PadSession.Trigger(pad, 1)
+          LeftBumper = PadSession.Pressed(pad, ButtonName.LeftBumper)
+          RightBumper = PadSession.Pressed(pad, ButtonName.RightBumper)
+          FaceBottom = PadSession.Pressed(pad, ButtonName.A)
+          FaceRight = PadSession.Pressed(pad, ButtonName.B)
+          FaceLeft = PadSession.Pressed(pad, ButtonName.X)
+          FaceTop = PadSession.Pressed(pad, ButtonName.Y)
+          DpadUp = PadSession.Pressed(pad, ButtonName.DPadUp)
+          DpadDown = PadSession.Pressed(pad, ButtonName.DPadDown)
+          DpadLeft = PadSession.Pressed(pad, ButtonName.DPadLeft)
+          DpadRight = PadSession.Pressed(pad, ButtonName.DPadRight)
+          Start = PadSession.Pressed(pad, ButtonName.Start)
+          Back = PadSession.Pressed(pad, ButtonName.Back)
+          LeftStickClick = PadSession.Pressed(pad, ButtonName.LeftStick)
+          RightStickClick = PadSession.Pressed(pad, ButtonName.RightStick) }
+
+    /// Read the first connected pad for this frame. Hot-plug is left to the
+    /// backend: the list is re-read every frame, so a pad that appears later is
+    /// picked up without a restart (and `docs/controls-gamepad.md` explains
+    /// what to do if it shows up as an unmapped joystick instead).
+    member this.Poll(gamepads: IReadOnlyList<IGamepad>) : PadEvents =
+        if gamepads.Count > 0 then
+            let pad = gamepads.[0]
+            name <- pad.Name
+            state <- PadSession.Read pad
+            actions <- PadMapping.actions state
+            connected <- true
+        else
+            state <- PadState.empty
+            actions <- PadMapping.unmapped
+            connected <- false
+
+        // Consumed every frame, connected or not, so a button held through a
+        // disconnect cannot fire a stale edge when the pad comes back.
+        if cameraToggle.Rising actions.CameraMode then
+            cameraMode <- not cameraMode
+
+        let nav =
+            if state.DpadDown then 1
+            elif state.DpadUp then -1
+            else 0
+
+        { ResetCamera = resetCameraToggle.Rising actions.ResetCamera
+          Navigate = (if navToggle.Rising(nav <> 0) then nav else 0)
+          Confirm = confirmToggle.Rising(state.FaceBottom || state.Start) }

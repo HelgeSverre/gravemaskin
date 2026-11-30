@@ -145,8 +145,11 @@ tested function, not inline in the frame loop.**
    swing/stick/boom/bucket in ISO *and* SAE, trigger → track speed, bumper →
    reverse and bumper-over-trigger, radial deadzone with rescaling, and button
    semantics. Done.
-3. **Shell wiring** — reads `input.Gamepads.[0]` every frame, builds `PadState`
-   and mixes it into the keyboard frame with a clamp. Hot-plug relies on the
+3. **Shell wiring** — one `PadSession` object (`src/Gravemaskin/PadSession.fs`)
+   owns the connected device, its `PadState`, the semantic actions, camera mode
+   and the edge latches; `Poll` returns the frame's press events. The frame
+   loop just polls it and mixes the mapped frame into the keyboard one with a
+   clamp, so there are no loose pad mutables to thread around. Hot-plug relies on the
    backend updating that list; the raw overlay reports a pad that appears only
    as an unmapped joystick, which is the case that needs a different fix.
 4. **UI** — gamepad help panel with device-appropriate names (A/B/X/Y or
