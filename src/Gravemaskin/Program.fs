@@ -426,12 +426,15 @@ let main args =
             elif flyMode then
                 InputFrame.empty
             else
+                // Sign contract (locked down by MachineTests):
+                //   Swing  positive = anticlockwise seen from above = operator's left
+                //   Bucket positive = dump; negative = curl
                 let keyboardFrame =
                     { InputFrame.empty with
-                        Swing = axis Key.A Key.D
+                        Swing = axis Key.D Key.A
                         Stick = axis Key.S Key.W // W = stick out (extend away)
                         Boom = axis Key.K Key.I + axis Key.Down Key.Up
-                        Bucket = axis Key.J Key.L
+                        Bucket = axis Key.L Key.J
                         LeftTrack = axis Key.E Key.Q
                         RightTrack = axis Key.C Key.Z }
 
@@ -441,6 +444,10 @@ let main args =
                     let dead (value: float32) =
                         if MathF.Abs value < settings.GamepadDeadzone then 0.0f else value
 
+                    // GLFW/SDL stick convention: X positive right, Y positive
+                    // DOWN. The machine's convention is the opposite for every
+                    // axis except bucket, hence the signs below. (Hardware
+                    // check: F2 shows raw axes; see docs/controls-gamepad.md.)
                     let leftX = dead pad.Thumbsticks.[0].X
                     let leftY = dead pad.Thumbsticks.[0].Y
                     let rightX = dead pad.Thumbsticks.[1].X
@@ -466,9 +473,9 @@ let main args =
                         - (if pad.Buttons.[int ButtonName.RightBumper].Pressed then 1.0f else 0.0f)
 
                     { keyboardFrame with
-                        Swing = keyboardFrame.Swing + leftX
-                        Stick = keyboardFrame.Stick + stickY
-                        Boom = keyboardFrame.Boom - boomY
+                        Swing = keyboardFrame.Swing - leftX
+                        Stick = keyboardFrame.Stick - stickY
+                        Boom = keyboardFrame.Boom + boomY
                         Bucket = keyboardFrame.Bucket + rightX
                         LeftTrack = keyboardFrame.LeftTrack + trackLeft
                         RightTrack = keyboardFrame.RightTrack + trackRight }

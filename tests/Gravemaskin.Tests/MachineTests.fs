@@ -285,3 +285,32 @@ let ``no external force can bend a joint past its stroke limits`` () =
         Assert.InRange(machine.BoomAngle, boom.MinAngle - margin, boom.MaxAngle + margin)
         Assert.InRange(machine.StickAngle, stick.MinAngle - margin, stick.MaxAngle + margin)
         Assert.InRange(machine.BucketAngle, bucket.MinAngle - margin, bucket.MaxAngle + margin)
+
+[<Fact>]
+let ``positive swing input rotates the house anticlockwise seen from above`` () =
+    // Contract for the shell's key/pad mapping: InputFrame.Swing is positive
+    // to the operator's LEFT. With world +Y up, positive rotation about +Y
+    // carries the arm from +X toward -Z, which is left on screen when the
+    // camera sits behind the machine. The shell must map A / left-stick to +1.
+    let world, machine = machineWorld ()
+    use _ = world
+    let house = world.Physics.Simulation.Bodies.[machine.House]
+    // 90 ticks at ~0.95 rad/s: about 1.4 rad, inside one turn so the joint
+    // angle has not wrapped (the swing is unlimited).
+    TestKit.stepAll 90 (input 0.0f 0.0f 0.0f 1.0f 0.0f 0.0f) world |> ignore
+    let forward = Vector3.Transform(Vector3.UnitX, house.Pose.Orientation)
+
+    Assert.True(forward.Z < -0.2f, $"swing should carry the arm toward -Z: forward.Z = {forward.Z}")
+    Assert.True(machine.SwingAngle > 0.2f, $"swing angle should be positive: {machine.SwingAngle}")
+
+[<Fact>]
+let ``positive bucket input dumps`` () =
+    // Contract for the help overlay: J is labelled CURL, so J must produce a
+    // NEGATIVE bucket command. Positive command retracts the cylinder and
+    // increases the joint angle, which is the dump direction.
+    let world, machine = machineWorld ()
+    use _ = world
+    TestKit.stepAll 150 (input 1.0f 0.0f 0.0f 0.0f 0.0f 0.0f) world |> ignore
+    let before = machine.BucketAngle
+    TestKit.stepAll 90 (input 0.0f 0.0f 1.0f 0.0f 0.0f 0.0f) world |> ignore
+    Assert.True(machine.BucketAngle > before, $"positive bucket command should dump: {before} -> {machine.BucketAngle}")
