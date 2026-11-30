@@ -20,8 +20,8 @@ Everything else is consequence:
   stick in and suddenly it can. That's not a mechanic. That's leverage.
 - Run three functions at once and they all slow down, because you're sharing
   one pump. Real operators feel this. Now you will too.
-- Bury the bucket in compacted clay and the hydraulics stall against the
-  relief valves while the engine grinds.
+- Heap the bucket and keep pushing, and the load lands on the relief valves —
+  the spoil piles up ahead of the lip and the arm slows to a crawl, or stops.
 - Curl the bucket against the ground and the machine lifts **itself**.
 - Swing a full bucket fast over the side with the tracks perpendicular, and
   the physics engine will quietly tip 1.7 tonnes of Norwegian engineering onto
