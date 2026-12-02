@@ -18,7 +18,9 @@ module Settings =
     let defaults =
         { ControlPattern = ControlPattern.Iso
           Volume = 0.8f
-          GamepadDeadzone = 0.15f
+          // Kept below Tuning.InputDeadband (0.10) so the shell radial zone
+          // and sim deadband compose to ~0.15 instead of ~0.24.
+          GamepadDeadzone = 0.06f
           WindowWidth = 1440
           WindowHeight = 900 }
 

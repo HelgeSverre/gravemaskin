@@ -13,7 +13,8 @@ type PadEvents =
     { ResetCamera: bool
       /// -1 / 0 / +1: the menu cursor moved this frame.
       Navigate: int
-      Confirm: bool }
+      Confirm: bool
+      Cancel: bool }
 
 /// The shell's view of one gamepad: which device, what it reports, what its
 /// buttons mean this frame, and whether the right stick is driving the camera.
@@ -26,8 +27,9 @@ type PadEvents =
 type PadSession() =
     let cameraToggle = Latch()
     let resetCameraToggle = Latch()
-    let navToggle = Latch()
     let confirmToggle = Latch()
+    let cancelToggle = Latch()
+    let mutable lastNav = 0
 
     let mutable state = PadState.empty
     let mutable actions = PadMapping.unmapped
@@ -56,7 +58,7 @@ type PadSession() =
 
     static member private Trigger(pad: IGamepad, index: int) =
         if index < pad.Triggers.Count then
-            MathF.Max(0.0f, pad.Triggers.[index].Position)
+            PadMapping.normalizeTrigger pad.Triggers.[index].Position
         else
             0.0f
 
@@ -103,9 +105,11 @@ type PadSession() =
             actions <- PadMapping.actions state
             connected <- true
         else
+            name <- ""
             state <- PadState.empty
             actions <- PadMapping.unmapped
             connected <- false
+            cameraMode <- false
 
         // Consumed every frame, connected or not, so a button held through a
         // disconnect cannot fire a stale edge when the pad comes back.
@@ -117,6 +121,10 @@ type PadSession() =
             elif state.DpadUp then -1
             else 0
 
+        let navEvent = if nav <> 0 && nav <> lastNav then nav else 0
+        lastNav <- nav
+
         { ResetCamera = resetCameraToggle.Rising actions.ResetCamera
-          Navigate = (if navToggle.Rising(nav <> 0) then nav else 0)
-          Confirm = confirmToggle.Rising(state.FaceBottom || state.Start) }
+          Navigate = navEvent
+          Confirm = confirmToggle.Rising(state.FaceBottom || state.Start)
+          Cancel = cancelToggle.Rising actions.Cancel }

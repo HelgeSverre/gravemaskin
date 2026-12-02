@@ -69,14 +69,39 @@ let ``triggers drive forward and bumpers reverse, per side`` () =
 
 [<Fact>]
 let ``a bumper overrides a held trigger on the same side`` () =
-    let f =
+    let partial =
         frame
             ControlPattern.Iso
             { pad with
                 LeftTrigger = 0.5f
                 LeftBumper = true }
 
-    Assert.Equal(-0.5f, f.LeftTrack)
+    Assert.Equal(-1.0f, partial.LeftTrack)
+
+    let full =
+        frame
+            ControlPattern.Iso
+            { pad with
+                LeftTrigger = 1.0f
+                LeftBumper = true }
+
+    Assert.Equal(-1.0f, full.LeftTrack)
+
+[<Fact>]
+let ``glfw triggers normalize from -1..1 to 0..1`` () =
+    Assert.Equal(0.0f, PadMapping.normalizeTrigger -1.0f)
+    Assert.Equal(0.5f, PadMapping.normalizeTrigger 0.0f)
+    Assert.Equal(1.0f, PadMapping.normalizeTrigger 1.0f)
+    Assert.Equal(0.0f, PadMapping.normalizeTrigger -2.0f)
+    Assert.Equal(1.0f, PadMapping.normalizeTrigger 2.0f)
+
+[<Fact>]
+let ``playstation detection does not misclassify xbox wireless controllers`` () =
+    Assert.False(PadMapping.isPlayStation "Xbox Wireless Controller")
+    Assert.False(PadMapping.isPlayStation "Xbox Series X Controller")
+    Assert.True(PadMapping.isPlayStation "Wireless Controller")
+    Assert.True(PadMapping.isPlayStation "DualSense Wireless Controller")
+    Assert.True(PadMapping.isPlayStation "PS5 Controller")
 
 [<Fact>]
 let ``the deadzone is radial and rescales to full travel`` () =
@@ -105,9 +130,10 @@ let ``the camera stick does not leak into the bucket`` () =
     Assert.Equal(0.0f, f.Bucket)
 
 [<Fact>]
-let ``buttons map to menu, help, camera and pattern`` () =
-    let a = PadMapping.actions { pad with FaceTop = true; LeftStickClick = true }
+let ``buttons map to menu, cancel, help, camera and pattern`` () =
+    let a = PadMapping.actions { pad with FaceTop = true; FaceRight = true; LeftStickClick = true }
     Assert.True a.Menu
+    Assert.True a.Cancel
     Assert.True a.CameraMode
     Assert.False a.Help
     Assert.False a.ResetCamera
@@ -117,11 +143,13 @@ let ``buttons map to menu, help, camera and pattern`` () =
     Assert.True b.ResetCamera
     Assert.True b.PatternToggle
     Assert.False b.Menu
+    Assert.False b.Cancel
 
 [<Fact>]
 let ``a latch fires once per press, not once per frame`` () =
     let latch = Latch()
 
+    Assert.False(latch.Rising false, "idle frame arms the latch")
     Assert.True(latch.Rising true, "first frame of a press rises")
     Assert.False(latch.Rising true, "holding must not repeat")
     Assert.False(latch.Rising false, "releasing does not rise")
@@ -131,6 +159,9 @@ let ``a latch fires once per press, not once per frame`` () =
 [<Fact>]
 let ``a latch that starts held does not fire`` () =
     // Sticks/buttons can be down when the window gains focus; that is not a
-    // press and must not toggle anything.
+    // press and must not toggle anything until released and pressed again.
     let latch = Latch()
-    Assert.False(latch.Rising false)
+    Assert.False(latch.Rising true, "already held on first frame must not rise")
+    Assert.False(latch.Rising true, "still held must not rise")
+    Assert.False(latch.Rising false, "releasing does not rise")
+    Assert.True(latch.Rising true, "fresh press after release rises")

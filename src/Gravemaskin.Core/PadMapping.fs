@@ -60,7 +60,10 @@ module PadState =
 /// design: it is a small object allocated at startup, never per frame.
 [<Sealed>]
 type Latch() =
-    let mutable previous = false
+    // Starts latched so a button already held at launch or focus gain does not
+    // fire a spurious rising edge on the first frame; it must be seen released
+    // at least once before it can rise.
+    let mutable previous = true
 
     member _.Rising(value: bool) =
         let rising = value && not previous
@@ -72,6 +75,7 @@ type Latch() =
 [<Struct>]
 type PadActions =
     { Menu: bool
+      Cancel: bool
       Help: bool
       CameraMode: bool
       ResetCamera: bool
@@ -103,6 +107,25 @@ module PadMapping =
 
     let private clamp (value: float32) = Math.Clamp(value, -1.0f, 1.0f)
 
+    /// GLFW reports analog triggers in -1 (released) … +1 (fully pressed) and
+    /// Silk.NET.Input.Glfw forwards that raw axis into Trigger.Position.
+    /// Map it to 0…1 so the full travel is usable.
+    let normalizeTrigger (raw: float32) =
+        Math.Clamp((raw + 1.0f) * 0.5f, 0.0f, 1.0f)
+
+    /// True when the platform device name identifies a PlayStation controller.
+    /// Matches exact "wireless controller" (DualShock 4) without false-matching
+    /// "Xbox Wireless Controller".
+    let isPlayStation (deviceName: string) =
+        let name = deviceName.Trim().ToLowerInvariant()
+
+        name.Contains "dualsense"
+        || name.Contains "dualshock"
+        || name.Contains "sony"
+        || name.Contains "ps5"
+        || name.Contains "ps4"
+        || name = "wireless controller"
+
     let toFrame (pattern: ControlPattern) (deadzone: float32) (pad: PadState) : InputFrame =
         let deadzone = Math.Clamp(deadzone, 0.0f, 0.5f)
         let left = stick (Vector2(pad.LeftX, pad.LeftY)) deadzone
@@ -121,12 +144,13 @@ module PadMapping =
             Stick = clamp -stickY
             Boom = clamp boomY
             Bucket = clamp right.X
-            LeftTrack = clamp (pad.LeftTrigger - (if pad.LeftBumper then 1.0f else 0.0f))
-            RightTrack = clamp (pad.RightTrigger - (if pad.RightBumper then 1.0f else 0.0f)) }
+            LeftTrack = if pad.LeftBumper then -1.0f else clamp pad.LeftTrigger
+            RightTrack = if pad.RightBumper then -1.0f else clamp pad.RightTrigger }
 
     /// No pad connected: every action is idle. (All fields are bool.)
     let unmapped: PadActions =
         { Menu = false
+          Cancel = false
           Help = false
           CameraMode = false
           ResetCamera = false
@@ -134,13 +158,14 @@ module PadMapping =
 
     let actions (pad: PadState) : PadActions =
         { Menu = pad.FaceTop
+          Cancel = pad.FaceRight
           Help = pad.Back
           CameraMode = pad.LeftStickClick
           ResetCamera = pad.RightStickClick
           PatternToggle = pad.DpadUp }
 
     /// Right-stick camera orbit for camera mode: (yaw, pitch) radians for this
-    /// frame. Pitch is positive up, matching the mouse drag.
+    /// frame. Pushing the stick up raises the camera (positive pitch).
     let cameraDelta (deadzone: float32) (pad: PadState) (elapsed: float32) =
         let raw = stick (Vector2(pad.RightX, pad.RightY)) (Math.Clamp(deadzone, 0.0f, 0.5f))
         Vector2(-raw.X * elapsed * 2.2f, -raw.Y * elapsed * 1.6f)

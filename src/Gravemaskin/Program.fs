@@ -206,23 +206,12 @@ let main args =
     let mutable statFps = 0.0f
     let mutable pitProgress = -1.0f
 
-    /// Name of the top face button for the connected device. Pads report the
-    /// same positional button; only the legend differs. (The help panel only
-    /// uses this one, so it returns one name rather than a tuple.)
-    let topFaceButtonName () =
-        let name = pad.Name.ToLowerInvariant()
-
-        if
-            name.Contains "dualsense"
-            || name.Contains "dualshock"
-            || name.Contains "sony"
-            || name.Contains "ps5"
-            || name.Contains "ps4"
-            || name.Contains "wireless controller"
-        then
-            "TRIANGLE"
+    /// Positional face-button names for the connected device (top, bottom, right).
+    let faceButtonNames () =
+        if PadMapping.isPlayStation pad.Name then
+            "TRIANGLE", "CROSS", "CIRCLE"
         else
-            "Y"
+            "Y", "A", "B"
 
     window.add_Load (fun () ->
         gl <- GL.GetApi window
@@ -300,11 +289,19 @@ let main args =
             orbitPitch <- defaultOrbitPitch
             orbitDistance <- defaultOrbitDistance
 
-        if pad.CameraMode && pad.IsConnected then
+        if pad.CameraMode && pad.IsConnected && not flyMode then
             let delta = PadMapping.cameraDelta settings.GamepadDeadzone pad.State (float32 elapsed)
 
             orbitYaw <- orbitYaw + delta.X
             orbitPitch <- Math.Clamp(orbitPitch + delta.Y, 0.05f, 1.4f)
+
+            if not menuOpen then
+                let zoomDir =
+                    (if pad.State.DpadDown then 1.0f else 0.0f)
+                    - (if pad.State.DpadUp then 1.0f else 0.0f)
+
+                if zoomDir <> 0.0f then
+                    orbitDistance <- Math.Clamp(orbitDistance + zoomDir * float32 elapsed * 8.0f, 3.0f, 30.0f)
 
         // F1 toggles fly/brush mode (edge-latched).
         let f1 = keyboard.IsKeyPressed Key.F1
@@ -429,6 +426,12 @@ let main args =
         if helpToggle.Rising(hKey || pad.Actions.Help) then
             helpOpen <- not helpOpen
 
+        if padEvents.Cancel then
+            if menuOpen then
+                menuOpen <- false
+            elif helpOpen then
+                helpOpen <- false
+
         if menuOpen then
             // Pad navigation: D-pad moves the selection, bottom face button or
             // Start takes it. Keyboard numbers still work as before.
@@ -458,10 +461,12 @@ let main args =
                 menuOpen <- false
             | None -> ()
 
-        // P toggles ISO/SAE (edge-latched, persisted).
+        // P (or D-pad Up outside menus and camera mode) toggles ISO/SAE
+        // (edge-latched, persisted).
         let pKey = keyboard.IsKeyPressed Key.P
+        let padPattern = pad.Actions.PatternToggle && not menuOpen && not pad.CameraMode
 
-        if patternToggle.Rising(pKey || pad.Actions.PatternToggle) then
+        if patternToggle.Rising(pKey || padPattern) then
             settings <-
                 { settings with
                     ControlPattern =
@@ -498,13 +503,24 @@ let main args =
             else
                 // Sign contract (locked down by MachineTests):
                 //   Swing  positive = anticlockwise seen from above = operator's left
+                //   Stick  positive = arm out (extend away)
+                //   Boom   positive = boom up
                 //   Bucket positive = dump; negative = curl
+                let leftY = axis Key.S Key.W
+                let rightY = Math.Clamp(axis Key.K Key.I + axis Key.Down Key.Up, -1.0f, 1.0f)
+
+                let stickAxis, boomAxis =
+                    if settings.ControlPattern = ControlPattern.Sae then
+                        rightY, leftY
+                    else
+                        leftY, rightY
+
                 let keyboardFrame =
                     { InputFrame.empty with
                         Swing = axis Key.D Key.A
-                        Stick = axis Key.S Key.W // W = stick out (extend away)
-                        Boom = axis Key.K Key.I + axis Key.Down Key.Up
-                        Bucket = axis Key.L Key.J
+                        Stick = stickAxis
+                        Boom = boomAxis
+                        Bucket = axis Key.J Key.L
                         LeftTrack = axis Key.E Key.Q
                         RightTrack = axis Key.C Key.Z }
 
@@ -784,14 +800,25 @@ let main args =
 
         // Small stat line under the tilt readout.
         if showHud then
+            let pattern = if settings.ControlPattern = ControlPattern.Iso then "ISO" else "SAE"
+            let statY = 10.0f * uiScale + 11.0f * uiScale * 9.2f
+
             hud.Text(
-            10.0f * uiScale,
-            10.0f * uiScale + 11.0f * uiScale * 9.2f,
-            uiScale * 0.6f,
-            Vector4(0.9f, 0.9f, 0.88f, 0.55f),
-                (let pattern = (if settings.ControlPattern = ControlPattern.Iso then "ISO" else "SAE")
-                 $"%.0f{statFps} FPS  {pattern}")
+                10.0f * uiScale,
+                statY,
+                uiScale * 0.6f,
+                Vector4(0.9f, 0.9f, 0.88f, 0.55f),
+                $"%.0f{statFps} FPS  {pattern}"
             )
+
+            if pad.IsConnected && pad.CameraMode then
+                hud.Text(
+                    10.0f * uiScale + 78.0f * uiScale,
+                    statY,
+                    uiScale * 0.6f,
+                    orange,
+                    "CAM"
+                )
 
         if showHud then
             // Control diagram: a TB216-liveried side profile (dark tracks,
@@ -831,12 +858,18 @@ let main args =
             hud.Solid(ox + 88.0f * u, oy + 53.0f * u, 11.0f * u, 8.0f * u, steel)
             hud.Solid(ox + 95.0f * u, oy + 61.0f * u, 6.0f * u, 3.0f * u, wheel)
             // keys on the parts they drive
+            let boomUpKey, boomDownKey, stickOutKey, stickInKey =
+                if settings.ControlPattern = ControlPattern.Sae then
+                    "W", "S", "I", "K"
+                else
+                    "I", "K", "W", "S"
+
             hud.Text(ox + 6.0f * u, oy + 28.0f * u, u * 0.9f, key, "A")
             hud.Text(ox + 44.0f * u, oy + 28.0f * u, u * 0.9f, key, "D")
-            hud.Text(ox + 66.0f * u, oy + 22.0f * u, u * 0.9f, key, "I")
-            hud.Text(ox + 60.0f * u, oy + 52.0f * u, u * 0.9f, key, "K")
-            hud.Text(ox + 100.0f * u, oy + 30.0f * u, u * 0.9f, key, "W")
-            hud.Text(ox + 100.0f * u, oy + 42.0f * u, u * 0.9f, key, "S")
+            hud.Text(ox + 66.0f * u, oy + 22.0f * u, u * 0.9f, key, boomUpKey)
+            hud.Text(ox + 60.0f * u, oy + 52.0f * u, u * 0.9f, key, boomDownKey)
+            hud.Text(ox + 100.0f * u, oy + 30.0f * u, u * 0.9f, key, stickOutKey)
+            hud.Text(ox + 100.0f * u, oy + 42.0f * u, u * 0.9f, key, stickInKey)
             hud.Text(ox + 78.0f * u, oy + 64.0f * u, u * 0.9f, key, "J")
             hud.Text(ox + 104.0f * u, oy + 64.0f * u, u * 0.9f, key, "L")
             hud.Text(ox + 14.0f * u, oy + 76.0f * u, u * 0.75f, key, "QE")
@@ -854,10 +887,14 @@ let main args =
             let u = uiScale
             let panelWidth = 280.0f * u
             let panelHeight = 204.0f * u
+            let padBoxHeight = 72.0f * u
+            let padGap = 6.0f * u
+            let totalHeight = if pad.IsConnected then panelHeight + padGap + padBoxHeight else panelHeight
             let cx = (float32 size.X - panelWidth) * 0.5f
-            let cy = (float32 size.Y - panelHeight) * 0.5f
+            let cy = (float32 size.Y - totalHeight) * 0.5f
             let muted = Vector4(0.78f, 0.80f, 0.80f, 0.82f)
-            let pattern = if settings.ControlPattern = ControlPattern.Iso then "ISO" else "SAE"
+            let isSae = settings.ControlPattern = ControlPattern.Sae
+            let pattern = if isSae then "SAE" else "ISO"
             hud.Solid(cx, cy, panelWidth, panelHeight, Vector4(0.025f, 0.03f, 0.035f, 0.90f))
             hud.Solid(cx, cy, 4.0f * u, panelHeight, orange)
             hud.Text(cx + 14.0f * u, cy + 12.0f * u, u * 1.15f, white, "OPERATE THE MACHINE")
@@ -869,35 +906,34 @@ let main args =
                 hud.Text(cx + 76.0f * u, y, u * 0.78f, white, label)
 
             helpLine 0 "A / D" "SWING LEFT / RIGHT"
-            helpLine 1 "W / S" "STICK OUT / IN"
-            helpLine 2 "I / K" "BOOM UP / DOWN"
+            helpLine 1 "W / S" (if isSae then "BOOM UP / DOWN" else "STICK OUT / IN")
+            helpLine 2 "I / K" (if isSae then "STICK OUT / IN" else "BOOM UP / DOWN")
             helpLine 3 "J / L" "BUCKET CURL / DUMP"
-            helpLine 4 "Q / E" "LEFT TRACK"
-            helpLine 5 "Z / C" "RIGHT TRACK"
+            helpLine 4 "Q / E" "LEFT TRACK FWD / REV"
+            helpLine 5 "Z / C" "RIGHT TRACK FWD / REV"
             helpLine 6 "RMB" "ORBIT CAMERA"
             helpLine 7 "WHEEL" "CAMERA DISTANCE"
             hud.Text(cx + 14.0f * u, cy + 177.0f * u, u * 0.62f, muted, "F1 FREE CAMERA   M MACHINES   P ISO / SAE")
             hud.Text(cx + 14.0f * u, cy + 189.0f * u, u * 0.62f, muted, "F5 SAVE   F9 LOAD")
             hud.Text(cx + 217.0f * u, cy + 12.0f * u, u * 0.72f, orange, "H CLOSE")
 
-        if helpOpen && pad.IsConnected then
-            let u = uiScale
-            let cx = float32 size.X * 0.5f - 90.0f * u
-            let cy = float32 size.Y * 0.5f - 50.0f * u
-            let topGlyph = topFaceButtonName ()
+            if pad.IsConnected then
+                let topGlyph, _, cancelGlyph = faceButtonNames ()
+                let py = cy + panelHeight + padGap
 
-            hud.Solid(cx, cy + 200.0f * u, 240.0f * u, 74.0f * u, Vector4(0.04f, 0.04f, 0.05f, 0.82f))
-            hud.Text(cx + 12.0f * u, cy + 208.0f * u, u * 0.85f, orange, "GAMEPAD")
+                hud.Solid(cx, py, panelWidth, padBoxHeight, Vector4(0.025f, 0.03f, 0.035f, 0.90f))
+                hud.Solid(cx, py, 4.0f * u, padBoxHeight, orange)
+                hud.Text(cx + 14.0f * u, py + 8.0f * u, u * 0.85f, orange, "GAMEPAD")
 
-            let line row (keys: string) (label: string) =
-                let y = cy + (220.0f + float32 row * 12.0f) * u
-                hud.Text(cx + 12.0f * u, y, u * 0.7f, orange, keys)
-                hud.Text(cx + 78.0f * u, y, u * 0.7f, white, label)
+                let line row (keys: string) (label: string) =
+                    let y = py + (20.0f + float32 row * 12.0f) * u
+                    hud.Text(cx + 14.0f * u, y, u * 0.7f, orange, keys)
+                    hud.Text(cx + 76.0f * u, y, u * 0.7f, white, label)
 
-            line 0 "L STICK" "SWING / ARM"
-            line 1 "R STICK" "BUCKET / BOOM"
-            line 2 "LT RT" "DRIVE   LB RB REVERSE"
-            line 3 topGlyph "MACHINES   L3 CAMERA   F2 RAW"
+                line 0 "L STICK" (if isSae then "SWING / BOOM" else "SWING / ARM")
+                line 1 "R STICK" (if isSae then "BUCKET / ARM" else "BUCKET / BOOM")
+                line 2 "LT RT" "DRIVE   LB RB REVERSE"
+                line 3 topGlyph $"MACHINES   L3 CAM+DPAD ZOOM   {cancelGlyph} CLOSE"
 
         if menuOpen then
             let cx = float32 size.X * 0.5f - 90.0f * uiScale
@@ -927,7 +963,11 @@ let main args =
             entry 1 "2  KUBOTA U17" "U17"
             entry 2 "3  CAT 320" "Cat 320"
             let close =
-                if pad.IsConnected then "M / Y CLOSE   D-PAD + A PICK" else "M CLOSE"
+                if pad.IsConnected then
+                    let _, confirmGlyph, cancelGlyph = faceButtonNames ()
+                    $"M/{cancelGlyph} CLOSE  DPAD+{confirmGlyph} PICK"
+                else
+                    "M CLOSE"
 
             hud.Text(cx + 12.0f * uiScale, cy + 78.0f * uiScale, uiScale * 0.65f, Vector4(0.7f, 0.7f, 0.7f, 0.7f), close)
 
