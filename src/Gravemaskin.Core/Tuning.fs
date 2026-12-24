@@ -289,12 +289,22 @@ module Tuning =
     // The loose soil around the bucket. Sizes are for Scale 1 and grow with
     // the rig, so a bigger bucket pushes bigger clods, not more of them.
 
-    /// Live grain cap: about 20 heaped U17 buckets.
+    /// Live grain cap: about 15 heaped U17 buckets.
     [<Literal>]
-    let GrainCapacity = 4096
+    let GrainCapacity = 32768
 
-    /// Grain radius (m, × scale). ~210 of these fill a U17 bucket.
-    let GrainRadius = 0.03f
+    /// Grain radius (m, × scale). About 2100 of these fill a U17 bucket.
+    let GrainRadius = 0.014f
+
+    /// Steel plates a grain can remember touching: all tools together.
+    let GrainPlateSlots = 20
+
+    /// Grains solved on one thread below this many moving ones.
+    let GrainParallelThreshold = 800
+    /// Ticks between memory re-sorts.
+    let GrainReorderInterval = 8
+    /// Ticks at rest before a tile of grains freezes.
+    let GrainFreezeTicks = 24
 
     /// Solid share of a loose heap: turns a grain's sphere into the bulk soil
     /// it stands for. (L: random loose packing of spheres is 0.55–0.64.)
@@ -309,8 +319,8 @@ module Tuning =
 
     /// Contact candidates stored per grain, and how much further than
     /// touching (in radii) they are collected.
-    let GrainContactsPerGrain = 12
-    let GrainContactMargin = 0.35f
+    let GrainContactsPerGrain = 10
+    let GrainContactMargin = 0.4f
 
     /// Fastest that overlapping grains ease apart (m/s).
     let GrainSeparationSpeed = 1.0f
@@ -326,6 +336,8 @@ module Tuning =
     /// far (in contact distances) grains still hold on to each other. (G)
     let GrainCohesionShare = 0.05f
     let GrainCohesionGap = 0.12f
+    /// Grain radius the cohesion share was fitted at (m).
+    let GrainCohesionRadius = 0.03f
 
     /// Grain–steel friction as a share of internal friction: the same
     /// two-thirds rule the cutting model uses.
@@ -360,8 +372,13 @@ module Tuning =
     /// Mass the bucket yields with against grains (kg, × scale³): roughly what
     /// the arm of a U17 weighs at the bucket. See `GrainTool.YieldMass`. (E)
     let GrainYieldMass = 80.0f
+    /// Most the grains may push on the boom or stick (N, × scale²). (G)
+    let GrainArmForce = 6000.0f
     /// Low-pass on the grains' push on the bucket (per-tick lerp).
     let GrainForceSmoothing = 0.5f
+
+    /// Loose soil a track leaves in front of itself to roll over (m, × scale).
+    let GrainTrackLayer = 0.05f
 
     /// Bucket motion below this (m/s) counts as parked.
     let GrainParkedSpeed = 0.03f

@@ -354,6 +354,58 @@ Measured on a 2-vCPU 2.1 GHz cloud Xeon, which runs `perf.tick-budget` at
 median for the solver alone; the topsoil push scenario 2.15 ms per tick against
 0.94 ms with packets. Mass error ~1e-8, the same as packets. 0 B per tick.
 
-Known limits: grains ignore the tracks, blade and arm; a pool near its 4096 cap
-falls back to packets; the seam between two collision tiles can catch a chassis
+Known limits (tools, size and cap superseded by the next entry): grains ignore
+the tracks, blade and arm; a pool near its 4096 cap falls back to packets; the seam between two collision tiles can catch a chassis
 edge (seen before this change too — scenes and tests stay inside one tile).
+
+## 2026-12-24 — Finer grains, and all of the machine's steel
+
+Feedback on the first version: grains too large, and only the bucket moved them.
+
+- **Size.** Solved grains are 10x smaller by volume (radius 30 → 14 mm at
+  Scale 1, ~2100 per U17 bucket, cap 32 768). Ten times smaller in *diameter*
+  would be ~200 000 per bucket, out of reach for a CPU. Instead each grain is
+  drawn as a core plus five crumbs a few millimetres wide, and so is the
+  payload heap.
+- **Tools.** `Machine.FillTools` describes bucket (now with its lip), tracks,
+  belly, dozer blade, boom and stick, sized after the drawn model. Each has its
+  own yield mass, reaction and force ceiling. The blade and arm break loose
+  terrain up in front of them like the bucket does. Track plates carry a belt
+  speed, so they drag soil under instead of bulldozing it.
+- **Running soil over.** The leading end of the tracks breaks a heap down to a
+  5 cm layer; grains caught under a track are pressed into the ground up to that
+  layer and the rest is squeezed out to a berm beside it. (Pressing everything
+  straight down built a ramp under the machine until it lifted itself off.)
+  The strip between the tracks breaks up too, because the rigid chassis is one
+  box as wide as both.
+- **Speed.** Grains are solved in ground tiles, in four checkerboard colors:
+  tiles of one color never share a grain, so they run in parallel and the result
+  is bit-identical on any number of threads (tested on 1, 2 and 7). The pool
+  has its own workers, up to 8. Tiles at rest freeze. Contacts are one cache
+  line each and read through pinned pointers; landings are summed per column.
+- **Not taken:** 2 substeps instead of 3 (30% cheaper) — a jammed ridge threw
+  soil almost 3 m up.
+
+
+## 2026-12-24 — One skin over grains and ground
+
+Grains drawn as separate specks on a textured heightfield showed exactly where
+one ended and the other began. Three changes remove the line:
+
+- **Screen-space metaballs.** Ground and grain balls are drawn into one
+  distance image, two rounds of a separable, depth-aware blur run them into
+  each other, and a full-screen pass lights the result like terrain. Its cover
+  fades out at the edge of the pile. Fragment shaders only, because macOS stops
+  at GL 4.1 and has no compute; every pass is cut to the grains' rectangle on
+  screen, so the cost follows the size of the pile in view. Marching cubes on
+  the CPU was ruled out: it needs a volume at grain resolution.
+- **The same look on both sides.** Loose terrain, the skin, and the ground
+  within a column or so of a grain share one `crumble` function (3D noise in
+  shape and shade). Grains take the ground's own color as they near it. Soil
+  therefore keeps its look when it lands.
+- **Material weights, not a layer index.** The terrain vertex carried an
+  interpolated texture-layer number, which ran through every layer in between
+  and drew a dashed outline round each patch. It now carries six shares.
+
+Presentation only: nothing here feeds back into the simulation. Checked on a
+software rasterizer; the cost on a real GPU has not been measured.

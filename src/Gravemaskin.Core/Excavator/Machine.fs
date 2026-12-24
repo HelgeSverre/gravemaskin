@@ -277,10 +277,25 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
                 Tuning.FeeRakeMaxDeg * MathF.PI / 180.0f
             )
 
-    /// Describe the bucket shell to the grain solver: the same five plates the
-    /// rigid-body compound collides with, in the shell's own (tilted) frame.
-    /// Call once per rig; `MoveTool` then follows the pose.
-    member this.FillTool(tool: GrainTool) =
+    /// Describe the machine's soil-facing steel to the grain solver:
+    /// 0 bucket (the five plates of the rigid-body compound, plus the lip and
+    /// teeth ahead of them, in the shell's tilted frame), 1 undercarriage
+    /// (tracks, belly, dozer blade), 2 boom, 3 stick. Sizes follow the drawn
+    /// model. Call once per rig; `MoveTools` then follows the poses.
+    member this.FillTools(tools: GrainTool[]) =
+        let plate (tool: GrainTool) (offset: Vector3) (extent: Vector3) =
+            tool.Centers.[tool.PlateCount] <- offset
+            tool.Halves.[tool.PlateCount] <- extent * 0.5f
+            tool.PlateCount <- tool.PlateCount + 1
+
+        for tool in tools do
+            tool.PlateCount <- 0
+            Array.Clear tool.Belts
+            Array.Clear tool.Breaks
+            Array.Clear tool.Presses
+
+        // ---- bucket ----
+        let bucketTool = tools.[0]
         let thickness = bucketSize.Y * 0.15f
         let size = bucketSize
         // BuildDynamicCompound recenters its children on the mass center;
@@ -290,34 +305,99 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
         let top = Vector3(size.X * 0.15f, (size.Y - thickness) * 0.5f, 0.0f)
         let side = Vector3(0.0f, 0.0f, (size.Z - thickness) * 0.5f)
         let center = bottom * 0.32f + back * 0.24f + top * 0.2f
+        plate bucketTool (bottom - center) (Vector3(size.X, thickness, size.Z))
+        plate bucketTool (back - center) (Vector3(thickness, size.Y, size.Z))
+        plate bucketTool (top - center) (Vector3(size.X * 0.7f, thickness, size.Z))
+        plate bucketTool (-side - center) (Vector3(size.X, size.Y, thickness))
+        plate bucketTool (side - center) (Vector3(size.X, size.Y, thickness))
+        plate bucketTool (Vector3(-0.33f, -0.19f, 0.0f) * scale) (Vector3(0.16f, 0.04f, 0.6f) * scale)
+        bucketTool.BowlCenter <- -center
+        bucketTool.BowlHalf <- size * 0.5f - Vector3(0.0f, thickness, thickness)
+        bucketTool.YieldMass <- Tuning.GrainYieldMass * scale * scale * scale
 
-        let plate (index: int) (offset: Vector3) (extent: Vector3) =
-            tool.Centers.[index] <- offset - center
-            tool.Halves.[index] <- extent * 0.5f
+        for p in 0..4 do
+            bucketTool.Breaks.[p] <- true
 
-        plate 0 bottom (Vector3(size.X, thickness, size.Z))
-        plate 1 back (Vector3(thickness, size.Y, size.Z))
-        plate 2 top (Vector3(size.X * 0.7f, thickness, size.Z))
-        plate 3 -side (Vector3(size.X, size.Y, thickness))
-        plate 4 side (Vector3(size.X, size.Y, thickness))
-        tool.PlateCount <- 5
-        tool.YieldMass <- Tuning.GrainYieldMass * scale * scale * scale
-        tool.Reach <- size.Length() * 0.5f + center.Length()
-        tool.BowlCenter <- -center
-        tool.BowlHalf <- size * 0.5f - Vector3(0.0f, thickness, thickness)
-        this.MoveTool tool
-        tool.StartPosition <- tool.EndPosition
-        tool.StartOrientation <- tool.EndOrientation
+        // ---- undercarriage ----
+        let under = tools.[1]
 
-    /// Advance the tool to the bucket's current pose.
-    member _.MoveTool(tool: GrainTool) =
-        let pose = simulation.Bodies.[bucket].Pose
-        tool.StartPosition <- tool.EndPosition
-        tool.StartOrientation <- tool.EndOrientation
-        tool.EndPosition <- pose.Position
+        for z in [| -0.55f; 0.55f |] do
+            under.Presses.[under.PlateCount] <- true
+            plate under (Vector3(0.0f, -0.08f, z) * scale) (Vector3(1.8f, 0.34f, 0.32f) * scale)
 
-        tool.EndOrientation <-
-            Quaternion.Normalize(pose.Orientation * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, Tuning.BucketTilt))
+        plate under (Vector3(0.0f, -0.04f, 0.0f) * scale) (Vector3(0.95f, 0.2f, 0.78f) * scale)
+
+        if this.HasBlade then
+            under.Breaks.[under.PlateCount] <- true
+            // The wear edge rides just clear of the ground the tracks stand on.
+            plate under (Vector3(1.18f, -0.11f, 0.0f) * scale) (Vector3(0.07f, 0.26f, 1.36f) * scale)
+
+        under.YieldMass <- 0.6f * (massChassis + massHouse)
+
+        // ---- arm: boxes stepping along the gooseneck, then the stick ----
+        let boomTool = tools.[2]
+
+        for struct (atX, atY, long, tall) in
+            [| struct (-0.8f, 0.02f, 0.4f, 0.2f)
+               struct (-0.45f, 0.15f, 0.36f, 0.24f)
+               struct (-0.1f, 0.26f, 0.4f, 0.26f)
+               struct (0.25f, 0.2f, 0.36f, 0.26f)
+               struct (0.6f, 0.09f, 0.4f, 0.2f)
+               struct (0.88f, 0.0f, 0.24f, 0.17f) |] do
+            plate boomTool (Vector3(atX, atY, 0.0f) * scale) (Vector3(long, tall, 0.17f) * scale)
+
+        boomTool.YieldMass <- massBoom + massStick
+        let stickTool = tools.[3]
+        plate stickTool (Vector3(0.0f, 0.01f, 0.0f) * scale) (Vector3(1.25f, 0.17f, 0.14f) * scale)
+        stickTool.Breaks.[0] <- true
+        stickTool.YieldMass <- massStick + massBucket
+        boomTool.Breaks.[4] <- true
+        boomTool.Breaks.[5] <- true
+
+        for tool in tools do
+            tool.Reach <- 0.0f
+
+            for p in 0 .. tool.PlateCount - 1 do
+                tool.Reach <- MathF.Max(tool.Reach, tool.Centers.[p].Length() + tool.Halves.[p].Length())
+
+        this.MoveTools tools
+
+        for tool in tools do
+            tool.StartPosition <- tool.EndPosition
+            tool.StartOrientation <- tool.EndOrientation
+
+    /// Minis carry a dozer blade; the 22-tonner doesn't.
+    member _.HasBlade = scale < 1.5f
+
+    /// Body behind each entry of the tool set.
+    member _.ToolBody(index: int) =
+        match index with
+        | 0 -> bucket
+        | 1 -> chassis
+        | 2 -> boom
+        | _ -> stick
+
+    /// Advance the tools to the bodies' current poses.
+    member this.MoveTools(tools: GrainTool[]) =
+        for t in 0 .. tools.Length - 1 do
+            let tool = tools.[t]
+            let pose = simulation.Bodies.[this.ToolBody t].Pose
+            tool.StartPosition <- tool.EndPosition
+            tool.StartOrientation <- tool.EndOrientation
+            tool.EndPosition <- pose.Position
+
+            tool.EndOrientation <-
+                if t = 0 then
+                    Quaternion.Normalize(
+                        pose.Orientation * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, Tuning.BucketTilt)
+                    )
+                else
+                    pose.Orientation
+
+        // The belts run at the commanded track speed, whatever the ground does.
+        for side in 0..1 do
+            let track = if side = 0 then Hydraulics.TrackL else Hydraulics.TrackR
+            tools.[1].Belts.[side] <- laggedAxes.[track] * rig.TrackMaxSpeed * grantedScale.[track]
 
     /// Outward normal of the bucket's open face (local −X, tilted with the
     /// shell). Soil only shears over the lip INTO the bowl when this leads

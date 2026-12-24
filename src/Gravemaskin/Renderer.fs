@@ -461,7 +461,7 @@ void main()
     let tileVbos = Array.zeroCreate<uint32> tileCount
     let sharedIbo = gl.GenBuffer()
     // pos3 + normal3 + color3 + material layer.
-    let vertexFloats = 10
+    let vertexFloats = 16
     let vertexScratch = Array.zeroCreate<float32> (tileVerts * tileVerts * vertexFloats)
 
     // Unit icosphere (icosahedron subdivided once → 80 faces) for rocks,
@@ -543,7 +543,7 @@ void main()
     let clodInstanceVbo = gl.GenBuffer()
     // xyz + radius + rgb per instance.
     let instanceFloats = 7
-    let instanceScratch = Array.zeroCreate<float32> ((Clumps.MaxClumps * 3 + Tuning.GrainCapacity * 2 + 400) * instanceFloats)
+    let instanceScratch = Array.zeroCreate<float32> ((Clumps.MaxClumps * 3 + 400) * instanceFloats)
 
     // Grain layer: its own VAO over the 20-tri mesh; pool grains + clump
     // clusters share one big instance buffer.
@@ -553,7 +553,85 @@ void main()
     let grainInstanceVbo = gl.GenBuffer()
     // pos3+size, color3, velocity3.
     let grainInstanceFloats = 10
-    let grainScratch = Array.zeroCreate<float32> (200_000 * grainInstanceFloats)
+    let grainScratch = Array.zeroCreate<float32> (420_000 * grainInstanceFloats)
+
+    // Soil surface: grains and ground as one skin (see Shaders.soil*).
+    let soilTerrainProgram = GlUtil.program gl Shaders.soilTerrainVertex Shaders.soilTerrainFragment
+    let soilBallProgram = GlUtil.program gl Shaders.soilBallVertex Shaders.soilBallFragment
+    let soilBlurProgram = GlUtil.program gl Shaders.fullscreenVertex Shaders.soilBlurFragment
+    let soilSurfaceProgram = GlUtil.program gl Shaders.fullscreenVertex Shaders.soilSurfaceFragment
+    let soilVao = gl.GenVertexArray()
+    let soilVbo = gl.GenBuffer()
+    let soilFloats = 8
+    let soilScratch = Array.zeroCreate<float32> (Tuning.GrainCapacity * soilFloats)
+    // Three targets: 0 as drawn (distance, color, layer, depth), 1 and 2 for
+    // the blur to bounce between (distance, color). Sized to the window.
+    let soilFbos = Array.zeroCreate<uint32> 3
+    let soilDistances = Array.zeroCreate<uint32> 3
+    let soilColors = Array.zeroCreate<uint32> 3
+    let mutable soilLayers = 0u
+    let mutable soilDepth = 0u
+    let mutable soilWidth = 0
+    let mutable soilHeight = 0
+
+    let deleteSoilTargets () =
+        for i in 0..2 do
+            if soilFbos.[i] <> 0u then
+                gl.DeleteFramebuffer soilFbos.[i]
+                gl.DeleteTexture soilDistances.[i]
+                gl.DeleteTexture soilColors.[i]
+
+        if soilLayers <> 0u then
+            gl.DeleteTexture soilLayers
+            gl.DeleteRenderbuffer soilDepth
+
+    let resizeSoilTargets (width: int) (height: int) =
+        if width <> soilWidth || height <> soilHeight then
+            deleteSoilTargets ()
+            soilWidth <- width
+            soilHeight <- height
+
+            let texture (kind: InternalFormat) (layout: PixelFormat) (filter: TextureMinFilter) =
+                let handle = gl.GenTexture()
+                gl.BindTexture(TextureTarget.Texture2D, handle)
+                gl.TexImage2D(TextureTarget.Texture2D, 0, kind, uint32 width, uint32 height, 0, layout, PixelType.Float, IntPtr.Zero.ToPointer())
+                gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, int filter)
+                gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, int filter)
+                gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, int TextureWrapMode.ClampToEdge)
+                gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, int TextureWrapMode.ClampToEdge)
+                handle
+
+            let attach (point: FramebufferAttachment) (handle: uint32) =
+                gl.FramebufferTexture2D(FramebufferTarget.Framebuffer, point, TextureTarget.Texture2D, handle, 0)
+
+            for i in 0..2 do
+                soilFbos.[i] <- gl.GenFramebuffer()
+                gl.BindFramebuffer(FramebufferTarget.Framebuffer, soilFbos.[i])
+                soilDistances.[i] <- texture InternalFormat.R32f PixelFormat.Red TextureMinFilter.Nearest
+                soilColors.[i] <- texture InternalFormat.Rgba16f PixelFormat.Rgba TextureMinFilter.Linear
+                attach FramebufferAttachment.ColorAttachment0 soilDistances.[i]
+                attach FramebufferAttachment.ColorAttachment1 soilColors.[i]
+
+                if i = 0 then
+                    soilLayers <- texture InternalFormat.R8 PixelFormat.Red TextureMinFilter.Nearest
+                    attach FramebufferAttachment.ColorAttachment2 soilLayers
+                    soilDepth <- gl.GenRenderbuffer()
+                    gl.BindRenderbuffer(RenderbufferTarget.Renderbuffer, soilDepth)
+                    gl.RenderbufferStorage(RenderbufferTarget.Renderbuffer, InternalFormat.DepthComponent24, uint32 width, uint32 height)
+                    gl.FramebufferRenderbuffer(FramebufferTarget.Framebuffer, FramebufferAttachment.DepthAttachment, RenderbufferTarget.Renderbuffer, soilDepth)
+
+                let buffers =
+                    [| DrawBufferMode.ColorAttachment0
+                       DrawBufferMode.ColorAttachment1
+                       DrawBufferMode.ColorAttachment2 |]
+
+                gl.DrawBuffers(ReadOnlySpan<DrawBufferMode>(buffers, 0, (if i = 0 then 3 else 2)))
+                let status = gl.CheckFramebufferStatus FramebufferTarget.Framebuffer
+
+                if status <> GLEnum.FramebufferComplete then
+                    failwith $"soil framebuffer {i} incomplete: {status}"
+
+            gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0u)
 
     /// Deterministic per-(clump,grain) hash → [0,1).
     let hash01 (seed: int) =
@@ -584,7 +662,7 @@ void main()
 
         let index = state.Index(cx, y, cz)
         let baseColor = materialColor state.Material.[index]
-        let loosen = 1.0f + (1.0f - float32 state.Compaction.[index] / 255.0f) * 0.25f
+        let loosen = 1.0f + (1.0f - float32 state.Compaction.[index] / 255.0f) * 0.12f
         // Wet ground reads darker — the classic soaked-soil cue.
         let darken = 1.0f - 0.38f * float32 state.Moisture.[index] / 255.0f
         // Steep faces expose raw substrate: blend toward a rocky tone by
@@ -597,6 +675,16 @@ void main()
         let rockiness = Math.Clamp((slope - 0.8f) * 0.5f, 0.0f, 0.55f)
         let rockTone = Vector3(0.42f, 0.38f, 0.33f)
         Vector3.Lerp(baseColor * loosen * darken, rockTone, rockiness)
+
+    /// 0 on firm ground, 1 on freshly fallen soil.
+    let columnLooseness (x: int) (z: int) =
+        let config = state.Config
+        let mutable y = config.CellsY - 1
+
+        while y > 0 && state.Occupancy.[state.Index(x, y, z)] = 0uy do
+            y <- y - 1
+
+        Math.Clamp((140.0f - float32 state.Compaction.[state.Index(x, y, z)]) / 90.0f, 0.0f, 1.0f)
 
     let columnMaterial (x: int) (z: int) =
         let config = state.Config
@@ -629,7 +717,91 @@ void main()
     // grid interpolates from (avoids re-scanning columns per subvertex).
     let cornerHeightScratch = Array.zeroCreate<float32> (cornerVerts * cornerVerts)
     let cornerColorScratch = Array.zeroCreate<Vector3> (cornerVerts * cornerVerts)
-    let cornerMaterialScratch = Array.zeroCreate<float32> (cornerVerts * cornerVerts)
+    let cornerShareScratch = Array.zeroCreate<float32> (cornerVerts * cornerVerts * 7)
+
+    // The same corner colors and heights for the whole ground, kept from the
+    // last rebuild, so grains can take on the color of what they lie on.
+    let groundColors = Array.zeroCreate<Vector3> ((state.Config.CellsX + 1) * (state.Config.CellsZ + 1))
+    let groundHeights = Array.zeroCreate<float32> ((state.Config.CellsX + 1) * (state.Config.CellsZ + 1))
+
+    /// Loose soil's color, running into the ground's own as it thins out: at
+    /// its foot a pile has the color of what it lies on.
+    let soilColor (at: Vector3) (material: byte) =
+        let config = state.Config
+        let fx = Math.Clamp(at.X / config.CellSize, 0.0f, float32 config.CellsX - 0.001f)
+        let fz = Math.Clamp(at.Z / config.CellSize, 0.0f, float32 config.CellsZ - 0.001f)
+        let index = int fz * (config.CellsX + 1) + int fx
+        let below = index + config.CellsX + 1
+        let tx = fx - floor fx
+        let tz = fz - floor fz
+
+        let ground =
+            Vector3.Lerp(
+                Vector3.Lerp(groundColors.[index], groundColors.[index + 1], tx),
+                Vector3.Lerp(groundColors.[below], groundColors.[below + 1], tx),
+                tz
+            )
+
+        let height =
+            (groundHeights.[index] * (1.0f - tx) + groundHeights.[index + 1] * tx) * (1.0f - tz)
+            + (groundHeights.[below] * (1.0f - tx) + groundHeights.[below + 1] * tx) * tz
+
+        let above = Math.Clamp((at.Y - height) / 0.22f, 0.0f, 1.0f)
+        Vector3.Lerp(ground, materialColor material * 1.1f, above * above * (3.0f - 2.0f * above))
+
+    // Where grains lie, seen from above, one texel per column: the ground
+    // around them gets a dusting of the same grit.
+    let dustTexture = gl.GenTexture()
+    let dustFine = Array.zeroCreate<float32> (state.Config.CellsX * state.Config.CellsZ)
+    let dust = Array.zeroCreate<float32> (state.Config.CellsX * state.Config.CellsZ)
+    let mutable dusted = true
+
+    let updateDust (positions: Vector3[]) (count: int) =
+        // Nothing to clear and nothing to add: leave the texture alone.
+        if dusted || count > 0 then
+            let config = state.Config
+            let across = config.CellsX
+            Array.Clear dustFine
+            Array.Clear dust
+
+            for i in 0 .. count - 1 do
+                let at = positions.[i]
+                let fx = at.X / config.CellSize - 0.5f
+                let fz = at.Z / config.CellSize - 0.5f
+                let x = int (floor fx)
+                let z = int (floor fz)
+
+                if x >= 1 && z >= 1 && x < across - 2 && z < config.CellsZ - 2 then
+                    let tx = fx - float32 x
+                    let tz = fz - float32 z
+                    let index = z * across + x
+                    dustFine.[index] <- dustFine.[index] + (1.0f - tx) * (1.0f - tz)
+                    dustFine.[index + 1] <- dustFine.[index + 1] + tx * (1.0f - tz)
+                    dustFine.[index + across] <- dustFine.[index + across] + (1.0f - tx) * tz
+                    dustFine.[index + across + 1] <- dustFine.[index + across + 1] + tx * tz
+
+            if count > 0 then
+                for z in 1 .. config.CellsZ - 2 do
+                    for x in 1 .. across - 2 do
+                        let index = z * across + x
+                        // A dozen grains over a column is a full covering.
+                        let amount = min 1.0f (dustFine.[index] / 12.0f)
+
+                        if amount > 0.0f then
+                            for dz in -1 .. 1 do
+                                for dx in -1 .. 1 do
+                                    let near = index + dz * across + dx
+                                    let share = if dx = 0 && dz = 0 then 0.4f elif dx = 0 || dz = 0 then 0.1f else 0.05f
+                                    dust.[near] <- dust.[near] + amount * share * 1.4f
+
+            dusted <- count > 0
+            gl.BindTexture(TextureTarget.Texture2D, dustTexture)
+            use pixels = fixed dust
+            gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.R16f, uint32 across, uint32 config.CellsZ, 0, PixelFormat.Red, PixelType.Float, NativeInterop.NativePtr.toVoidPtr pixels)
+            gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, int GLEnum.Linear)
+            gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, int GLEnum.Linear)
+            gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, int GLEnum.ClampToEdge)
+            gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, int GLEnum.ClampToEdge)
 
     let rebuildTile (tile: int) =
         let config = state.Config
@@ -646,6 +818,8 @@ void main()
                 // are): a one-column spill is a soft smudge, not a square.
                 let mutable sum = Vector3.Zero
                 let mutable samples = 0.0f
+                let shares = (cz * cornerVerts + cx) * 7
+                Array.Clear(cornerShareScratch, shares, 7)
 
                 for dz in -1 .. 0 do
                     for dx in -1 .. 0 do
@@ -654,10 +828,17 @@ void main()
 
                         if sx >= 0 && sz >= 0 && sx < config.CellsX && sz < config.CellsZ then
                             sum <- sum + columnColor sx sz
+                            let share = shares + int (columnMaterial sx sz)
+                            cornerShareScratch.[share] <- cornerShareScratch.[share] + 1.0f
+                            cornerShareScratch.[shares + 6] <- cornerShareScratch.[shares + 6] + columnLooseness sx sz
                             samples <- samples + 1.0f
 
                 cornerColorScratch.[cz * cornerVerts + cx] <- sum / samples
-                cornerMaterialScratch.[cz * cornerVerts + cx] <- columnMaterial (x0 + cx) (z0 + cz)
+                groundColors.[(z0 + cz) * (config.CellsX + 1) + x0 + cx] <- sum / samples
+                groundHeights.[(z0 + cz) * (config.CellsX + 1) + x0 + cx] <- cornerHeightScratch.[cz * cornerVerts + cx]
+
+                for k in 0..6 do
+                    cornerShareScratch.[shares + k] <- cornerShareScratch.[shares + k] / samples
 
         // Bilinear samplers over the corner grid, in sub-vertex coordinates.
         let inline heightAt (sx: float32) (sz: float32) =
@@ -726,10 +907,6 @@ void main()
                 let c11 = cornerColorScratch.[(iz + 1) * cornerVerts + ix + 1]
                 let color = Vector3.Lerp(Vector3.Lerp(c00, c10, tx), Vector3.Lerp(c01, c11, tx), tz) * ao
 
-                // Nearest corner's material picks the detail-texture layer.
-                let mx = if tx < 0.5f then ix else ix + 1
-                let mz = if tz < 0.5f then iz else iz + 1
-
                 vertexScratch.[i] <- worldX
                 vertexScratch.[i + 1] <- h
                 vertexScratch.[i + 2] <- worldZ
@@ -739,8 +916,17 @@ void main()
                 vertexScratch.[i + 6] <- color.X
                 vertexScratch.[i + 7] <- color.Y
                 vertexScratch.[i + 8] <- color.Z
-                vertexScratch.[i + 9] <- cornerMaterialScratch.[mz * cornerVerts + mx]
-                i <- i + 10
+
+                for k in 0..6 do
+                    let near00 = cornerShareScratch.[(iz * cornerVerts + ix) * 7 + k]
+                    let near10 = cornerShareScratch.[(iz * cornerVerts + ix + 1) * 7 + k]
+                    let near01 = cornerShareScratch.[((iz + 1) * cornerVerts + ix) * 7 + k]
+                    let near11 = cornerShareScratch.[((iz + 1) * cornerVerts + ix + 1) * 7 + k]
+                    let low = near00 + (near10 - near00) * tx
+                    let high = near01 + (near11 - near01) * tx
+                    vertexScratch.[i + 9 + k] <- low + (high - low) * tz
+
+                i <- i + vertexFloats
 
         gl.BindVertexArray tileVaos.[tile]
         gl.BindBuffer(BufferTargetARB.ArrayBuffer, tileVbos.[tile])
@@ -769,7 +955,9 @@ void main()
             gl.EnableVertexAttribArray 2u
             gl.VertexAttribPointer(2u, 3, VertexAttribPointerType.Float, false, stride, IntPtr(24).ToPointer())
             gl.EnableVertexAttribArray 3u
-            gl.VertexAttribPointer(3u, 1, VertexAttribPointerType.Float, false, stride, IntPtr(36).ToPointer())
+            gl.VertexAttribPointer(3u, 3, VertexAttribPointerType.Float, false, stride, IntPtr(36).ToPointer())
+            gl.EnableVertexAttribArray 4u
+            gl.VertexAttribPointer(4u, 4, VertexAttribPointerType.Float, false, stride, IntPtr(48).ToPointer())
             rebuildTile tile
 
         // Unit cube for machine parts.
@@ -835,6 +1023,19 @@ void main()
             gl.EnableVertexAttribArray 3u
             gl.VertexAttribPointer(3u, 3, VertexAttribPointerType.Float, false, instanceStride, IntPtr(28).ToPointer())
             gl.VertexAttribDivisor(3u, 1u)
+
+        // Soil balls: no mesh, a four-vertex strip per instance.
+        gl.BindVertexArray soilVao
+        gl.BindBuffer(BufferTargetARB.ArrayBuffer, soilVbo)
+
+        do
+            let stride = uint32 (soilFloats * 4)
+            gl.EnableVertexAttribArray 0u
+            gl.VertexAttribPointer(0u, 4, VertexAttribPointerType.Float, false, stride, IntPtr.Zero.ToPointer())
+            gl.VertexAttribDivisor(0u, 1u)
+            gl.EnableVertexAttribArray 1u
+            gl.VertexAttribPointer(1u, 4, VertexAttribPointerType.Float, false, stride, IntPtr(16).ToPointer())
+            gl.VertexAttribDivisor(1u, 1u)
 
         // Clod mesh + instance buffer.
         gl.BindVertexArray clodVao
@@ -1186,6 +1387,16 @@ void main()
 
         bindShadedProgram terrainProgram
         GlUtil.uniform1i gl terrainProgram "detailTextures" 0
+        gl.ActiveTexture TextureUnit.Texture2
+        updateDust current.GrainPositions current.GrainCount
+        gl.BindTexture(TextureTarget.Texture2D, dustTexture)
+        gl.ActiveTexture TextureUnit.Texture0
+        GlUtil.uniform1i gl terrainProgram "dusting" 2
+        gl.Uniform2(
+            gl.GetUniformLocation(terrainProgram, "groundSize"),
+            float32 state.Config.CellsX * state.Config.CellSize,
+            float32 state.Config.CellsZ * state.Config.CellSize
+        )
         gl.BindTexture(TextureTarget.Texture2DArray, detailTextureArray)
 
         for tile in 0 .. tileCount - 1 do
@@ -1220,6 +1431,155 @@ void main()
             let mutable m = model
             gl.UniformMatrix4(partModelLocation, 1u, false, &m.M11)
             gl.DrawElements(PrimitiveType.Triangles, uint32 indexCount, DrawElementsType.UnsignedInt, IntPtr.Zero.ToPointer()))
+
+        // ---- soil surface: grains and ground melted into one skin ----
+        if current.GrainCount > 0 then
+            let width = viewportScratch.[2]
+            let height = viewportScratch.[3]
+            resizeSoilTargets width height
+
+            // Distance along the view axis is clip-space w: a row of the matrix.
+            let row = Vector4(viewProjection.M14, viewProjection.M24, viewProjection.M34, viewProjection.M44)
+            let forward = Vector3(row.X, row.Y, row.Z)
+            let columnY = Vector3(viewProjection.M12, viewProjection.M22, viewProjection.M32)
+            let columnX = Vector3(viewProjection.M11, viewProjection.M21, viewProjection.M31)
+            let focal = columnY.Length() * float32 height * 0.5f
+            // NDC z = x + y / distance, read off any two depths.
+            let zAt (distance: float32) =
+                let clip = Vector4.Transform(Vector4(cameraPosition + forward * distance, 1.0f), viewProjection)
+                clip.Z / clip.W
+
+            let z1 = zAt 1.0f
+            let z10 = zAt 10.0f
+            let termB = (z1 - z10) / 0.9f
+            let termA = z1 - termB
+            let mutable count = 0
+            // Screen rectangle holding every ball: all later work is cut to it.
+            let mutable minX = 1.0f
+            let mutable minY = 1.0f
+            let mutable maxX = -1.0f
+            let mutable maxY = -1.0f
+            let ball = current.GrainRadius * 1.2f
+            let reach = current.GrainRadius * 2.3f
+
+            for i in 0 .. current.GrainCount - 1 do
+                let at = Vector3.Lerp(current.GrainPrevious.[i], current.GrainPositions.[i], alpha)
+                let clip = Vector4.Transform(Vector4(at, 1.0f), viewProjection)
+
+                if clip.W > 0.1f then
+                    let pad = (ball + reach * 2.0f) / clip.W * 2.0f
+                    minX <- min minX (clip.X / clip.W - pad)
+                    maxX <- max maxX (clip.X / clip.W + pad)
+                    minY <- min minY (clip.Y / clip.W - pad)
+                    maxY <- max maxY (clip.Y / clip.W + pad)
+                    let color = soilColor at current.GrainMaterials.[i]
+                    let baseIndex = count * soilFloats
+                    soilScratch.[baseIndex] <- at.X
+                    soilScratch.[baseIndex + 1] <- at.Y
+                    soilScratch.[baseIndex + 2] <- at.Z
+                    soilScratch.[baseIndex + 3] <- ball
+                    soilScratch.[baseIndex + 4] <- color.X
+                    soilScratch.[baseIndex + 5] <- color.Y
+                    soilScratch.[baseIndex + 6] <- color.Z
+                    soilScratch.[baseIndex + 7] <- float32 current.GrainMaterials.[i] / 8.0f
+                    count <- count + 1
+
+            let pixel (ndc: float32) (size: int) =
+                int (Math.Clamp((ndc * 0.5f + 0.5f) * float32 size, 0.0f, float32 size))
+
+            let left = pixel minX width
+            let bottom = pixel minY height
+            let right = pixel maxX width
+            let top = pixel maxY height
+
+            if count > 0 && right > left && top > bottom then
+                let mutable vp = viewProjection
+                gl.Enable EnableCap.ScissorTest
+                gl.Scissor(left, bottom, uint32 (right - left), uint32 (top - bottom))
+                gl.Viewport(0, 0, uint32 width, uint32 height)
+
+                // 1. Ground, then balls, nearest wins.
+                gl.BindFramebuffer(FramebufferTarget.Framebuffer, soilFbos.[0])
+                gl.ClearColor(300.0f, 0.0f, 0.0f, 0.0f)
+                gl.Clear(uint32 (ClearBufferMask.ColorBufferBit ||| ClearBufferMask.DepthBufferBit))
+                // Color must start empty, not at the far distance.
+                gl.ClearBuffer(BufferKind.Color, 1, ReadOnlySpan<float32>([| 0.0f; 0.0f; 0.0f; 0.0f |]))
+                gl.ClearColor(0.63f, 0.66f, 0.70f, 1.0f)
+                gl.UseProgram soilTerrainProgram
+                gl.UniformMatrix4(gl.GetUniformLocation(soilTerrainProgram, "viewProjection"), 1u, false, &vp.M11)
+
+                for tile in 0 .. tileCount - 1 do
+                    gl.BindVertexArray tileVaos.[tile]
+                    gl.DrawElements(PrimitiveType.Triangles, uint32 tileIndexCount, DrawElementsType.UnsignedInt, IntPtr.Zero.ToPointer())
+
+                gl.UseProgram soilBallProgram
+                gl.UniformMatrix4(gl.GetUniformLocation(soilBallProgram, "viewProjection"), 1u, false, &vp.M11)
+                GlUtil.uniform3f gl soilBallProgram "cameraRight" (Vector3.Normalize columnX)
+                GlUtil.uniform3f gl soilBallProgram "cameraUp" (Vector3.Normalize columnY)
+                GlUtil.uniform2f gl soilBallProgram "depthTerms" termA termB
+                gl.BindVertexArray soilVao
+                gl.BindBuffer(BufferTargetARB.ArrayBuffer, soilVbo)
+                GlUtil.upload gl BufferTargetARB.ArrayBuffer soilScratch (count * soilFloats) BufferUsageARB.StreamDraw
+                gl.Disable EnableCap.CullFace
+                gl.DrawArraysInstanced(PrimitiveType.TriangleStrip, 0, 4u, uint32 count)
+
+                // 2. Melt: two rounds of a separable edge-aware blur.
+                gl.Disable EnableCap.DepthTest
+                gl.UseProgram soilBlurProgram
+                GlUtil.uniform1i gl soilBlurProgram "distances" 2
+                GlUtil.uniform1i gl soilBlurProgram "colors" 3
+                GlUtil.uniform1f gl soilBlurProgram "reach" reach
+                GlUtil.uniform1f gl soilBlurProgram "focal" focal
+                gl.BindVertexArray skyVao
+
+                for pass in 0..3 do
+                    let source = if pass = 0 then 0 elif pass % 2 = 1 then 1 else 2
+                    gl.BindFramebuffer(FramebufferTarget.Framebuffer, soilFbos.[if pass % 2 = 0 then 1 else 2])
+                    gl.ActiveTexture TextureUnit.Texture2
+                    gl.BindTexture(TextureTarget.Texture2D, soilDistances.[source])
+                    gl.ActiveTexture TextureUnit.Texture3
+                    gl.BindTexture(TextureTarget.Texture2D, soilColors.[source])
+
+                    if pass % 2 = 0 then
+                        GlUtil.uniform2f gl soilBlurProgram "direction" (1.0f / float32 width) 0.0f
+                    else
+                        GlUtil.uniform2f gl soilBlurProgram "direction" 0.0f (1.0f / float32 height)
+
+                    gl.DrawArrays(PrimitiveType.Triangles, 0, 3u)
+
+                // 3. Light it and fade it into the ground.
+                gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0u)
+                gl.Enable EnableCap.DepthTest
+                gl.Enable EnableCap.Blend
+                gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha)
+                bindShadedProgram soilSurfaceProgram
+                let mutable inverse = Matrix4x4.Identity
+                Matrix4x4.Invert(viewProjection, &inverse) |> ignore
+                gl.UniformMatrix4(gl.GetUniformLocation(soilSurfaceProgram, "inverseViewProjection"), 1u, false, &inverse.M11)
+                GlUtil.uniform4f gl soilSurfaceProgram "distanceRow" (row.X, row.Y, row.Z, row.W)
+                GlUtil.uniform2f gl soilSurfaceProgram "depthTerms" termA termB
+                GlUtil.uniform1i gl soilSurfaceProgram "detailTextures" 0
+                GlUtil.uniform1i gl soilSurfaceProgram "distances" 2
+                GlUtil.uniform1i gl soilSurfaceProgram "colors" 3
+                GlUtil.uniform1i gl soilSurfaceProgram "layers" 4
+                GlUtil.uniform1i gl soilSurfaceProgram "rawDistances" 5
+
+                let bind (texture: TextureUnit) (handle: uint32) =
+                    gl.ActiveTexture texture
+                    gl.BindTexture(TextureTarget.Texture2D, handle)
+
+                bind TextureUnit.Texture2 soilDistances.[2]
+                bind TextureUnit.Texture3 soilColors.[2]
+                bind TextureUnit.Texture4 soilLayers
+                bind TextureUnit.Texture5 soilDistances.[0]
+                gl.ActiveTexture TextureUnit.Texture0
+                gl.BindTexture(TextureTarget.Texture2DArray, detailTextureArray)
+                gl.BindVertexArray skyVao
+                gl.DrawArrays(PrimitiveType.Triangles, 0, 3u)
+                gl.Disable EnableCap.Blend
+                gl.Disable EnableCap.ScissorTest
+                gl.Enable EnableCap.CullFace
+                gl.Viewport(viewportScratch.[0], viewportScratch.[1], uint32 width, uint32 height)
 
         // Loose soil is drawn as CLODS: each clump is a few lumpy, squashed
         // chunks that overlap into one wad, dusted with crumbs (below). The
@@ -1268,26 +1628,6 @@ void main()
                     (radius * (0.55f + hash01 (seed + 3) * 0.4f))
                     (baseColor * (0.88f + hash01 (seed + 4) * 0.24f))
 
-        // Active grains: one lumpy clod each, a bit bigger than its contact
-        // sphere so neighbours merge into a mass, plus a smaller one tucked
-        // against it. Size and shade vary by id, never by frame.
-        for i in 0 .. current.GrainCount - 1 do
-            let seed = current.GrainIds.[i] * 17
-            let at = Vector3.Lerp(current.GrainPrevious.[i], current.GrainPositions.[i], alpha)
-            // Loose fill renders 25% lighter than bank, with the warm cast of
-            // its detail texture; match it, less a touch for fresh damp.
-            let color = materialColor current.GrainMaterials.[i] * Vector3(1.2f, 1.13f, 1.02f)
-            let size = current.GrainRadius
-
-            pushClod at.X at.Y at.Z (size * (0.95f + hash01 seed * 0.65f)) (color * (0.86f + hash01 (seed + 1) * 0.24f))
-
-            pushClod
-                (at.X + (hash01 (seed + 2) - 0.5f) * size * 2.2f)
-                (at.Y + (hash01 (seed + 3) - 0.6f) * size * 1.4f)
-                (at.Z + (hash01 (seed + 4) - 0.5f) * size * 2.2f)
-                (size * (0.35f + hash01 (seed + 5) * 0.4f))
-                (color * (0.8f + hash01 (seed + 6) * 0.36f))
-
         // Payload: a mound of clods in the bowl that grows with the load.
         if current.MachinePartCount > 4 && current.PayloadKg > 0.5f then
             let part = 4
@@ -1310,28 +1650,34 @@ void main()
             let fill = Math.Clamp(current.PayloadKg / MathF.Max(current.PayloadCapacityKg, 1.0f), 0.05f, 1.0f)
             let heapColor = materialColor current.PayloadMaterial * 0.86f
 
-            for k in 0 .. 8 + int (fill * 44.0f) do
-                // Wide and low when nearly empty, heaped over the lip when full.
-                let localPosition =
-                    Vector3(
-                        // Kept a clod's radius inside the shell, or lumps
-                        // show through the steel.
-                        (hash01 (k * 11 + 1) - 0.62f) * 0.27f,
-                        -0.08f + hash01 (k * 11 + 3) * 0.24f * fill,
-                        (hash01 (k * 11 + 5) - 0.5f) * 0.36f
-                    )
-                    * scaleFactor
+            // A few big lumps fill the bowl out of sight; crumbs make the
+            // surface, domed in the middle and heaped over the lip when full.
+            // All of it stays a clod's radius inside the shell.
+            let level = -0.12f + 0.2f * fill
 
+            let place (localPosition: Vector3) (size: float32) (shade: float32) =
                 let world =
                     bucketPosition
-                    + Vector3.Transform(Vector3.Transform(localPosition, tiltRotation), bucketOrientation)
+                    + Vector3.Transform(
+                        Vector3.Transform(localPosition * scaleFactor, tiltRotation),
+                        bucketOrientation
+                    )
 
-                pushClod
-                    world.X
-                    world.Y
-                    world.Z
-                    (scaleFactor * (0.045f + hash01 (k * 11 + 7) * 0.035f))
-                    (heapColor * (0.85f + hash01 (k * 11 + 9) * 0.3f))
+                pushClod world.X world.Y world.Z (size * scaleFactor) (heapColor * shade)
+
+            for k in 0..15 do
+                let x = -0.17f + 0.31f * (float32 (k % 4) / 3.0f)
+                let z = -0.18f + 0.36f * (float32 (k / 4) / 3.0f)
+                place (Vector3(x, level - 0.055f, z)) 0.075f 0.95f
+
+            for k in 0 .. 150 + int (fill * 420.0f) do
+                let u = hash01 (k * 11 + 1)
+                let w = hash01 (k * 11 + 5)
+                let dome = 16.0f * u * (1.0f - u) * w * (1.0f - w)
+                let x = -0.215f + u * 0.4f
+                let z = (w - 0.5f) * 0.47f
+                let y = level + dome * (0.03f + 0.05f * fill) - hash01 (k * 11 + 3) * 0.02f
+                place (Vector3(x, y, z)) (0.007f + hash01 (k * 11 + 7) * hash01 (k * 11 + 8) * 0.018f) (1.0f + hash01 (k * 11 + 9) * 0.4f)
 
         // Rocks: same instancing, boulder grey.
         for i in 0 .. current.RockCount - 1 do
@@ -1449,6 +1795,39 @@ void main()
                     (radius * (0.06f + hash01 (seed + 404) * 0.07f))
                     (baseColor * (0.8f + hash01 (seed + 303) * 0.4f))
 
+        // Crumbs on the soil surface. The surface itself is the melted skin
+        // above; these are what gives it grit, and what a lone falling grain
+        // is seen by. Moving soil is rough; as it comes to rest its crumbs
+        // sink into the skin, so a settled pile meets the ground without an
+        // edge. Size, place and shade vary by id, never by frame.
+        for i in 0 .. current.GrainCount - 1 do
+            let seed = current.GrainIds.[i] * 17
+            let position = current.GrainPositions.[i]
+            let previousPosition = current.GrainPrevious.[i]
+            let at = Vector3.Lerp(previousPosition, position, alpha)
+            let color = soilColor at current.GrainMaterials.[i]
+            let size = current.GrainRadius
+            let speed = Vector3.Distance(position, previousPosition) * float32 Tuning.TickRate
+            let stir = Math.Clamp(speed * 3.0f, 0.0f, 1.0f)
+            pushGrain at.X at.Y at.Z (size * (0.8f + hash01 seed * 0.5f)) (color * (0.8f + hash01 (seed + 1) * 0.3f))
+
+            if Vector3.DistanceSquared(at, cameraPosition) < 144.0f * current.MachineScale then
+                for k in 0..4 do
+                    let key = seed + 7 * k + 3
+                    let grown = if hash01 (key + 6) < 0.45f then 1.0f else stir
+
+                    if grown > 0.05f then
+                        let dx = hash01 key - 0.5f
+                        let dy = hash01 (key + 1) * 0.6f + 0.55f
+                        let dz = hash01 (key + 2) - 0.5f
+
+                        pushGrain
+                            (at.X + dx * size * 2.3f)
+                            (at.Y + dy * size * 1.35f)
+                            (at.Z + dz * size * 2.3f)
+                            (size * grown * (0.14f + hash01 (key + 3) * hash01 (key + 4) * 0.4f))
+                            (color * (0.8f + hash01 (key + 5) * 0.4f))
+
         if grainInstances > 0 then
             bindShadedProgram grainProgram
             gl.BindVertexArray grainVao
@@ -1503,7 +1882,8 @@ void main()
     interface IDisposable with
         member _.Dispose() =
             for program in
-                [| terrainProgram; clodProgram; solidProgram; partProgram; grainProgram; skyProgram; depthProgram; waterProgram |] do
+                [| terrainProgram; clodProgram; solidProgram; partProgram; grainProgram; skyProgram; depthProgram; waterProgram
+                   soilTerrainProgram; soilBallProgram; soilBlurProgram; soilSurfaceProgram |] do
                 gl.DeleteProgram program
 
             for meshes in partMeshes.Values do
@@ -1517,6 +1897,7 @@ void main()
                 gl.DeleteBuffer tileVbos.[tile]
 
             gl.DeleteBuffer sharedIbo
+            gl.DeleteTexture dustTexture
             gl.DeleteTexture detailTextureArray
             gl.DeleteVertexArray cubeVao
             gl.DeleteBuffer cubeVbo
@@ -1538,6 +1919,9 @@ void main()
             gl.DeleteVertexArray waterVao
             gl.DeleteBuffer waterVbo
             gl.DeleteBuffer waterIbo
+            deleteSoilTargets ()
+            gl.DeleteVertexArray soilVao
+            gl.DeleteBuffer soilVbo
             gl.DeleteTexture shadowTexture
             gl.DeleteFramebuffer shadowFbo
             gl.DeleteVertexArray skyVao

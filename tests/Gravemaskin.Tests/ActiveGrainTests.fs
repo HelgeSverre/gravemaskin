@@ -13,7 +13,16 @@ type ActiveGrainTests(output: ITestOutputHelper) =
 
     let dt = Tuning.FixedDt
     let noTool = GrainTool(1)
-    let bed material = ActiveGrainPool(Soil.create TestKit.smallSoilConfig material 2.0f)
+    let bedWith dispatcher material =
+        ActiveGrainPool(Soil.create TestKit.smallSoilConfig material 2.0f, dispatcher)
+
+    let bed material = bedWith null material
+
+    /// Coarse grains: a few hundred are enough to see a blade work.
+    let coarseBed material =
+        let pool = bed material
+        pool.SetRadius 0.03f
+        pool
     let indexOf material = int (Volume.byteOfMaterial material)
 
     /// Block of whole grains resting on the bed.
@@ -60,10 +69,10 @@ type ActiveGrainTests(output: ITestOutputHelper) =
 
         for tick in 0..699 do
             if tick < 400 then
-                for _ in 1..4 do
+                for _ in 1..8 do
                     let angle = Rng.nextFloat32 &rng * MathF.Tau
-                    let reach = MathF.Sqrt(Rng.nextFloat32 &rng) * 0.14f
-                    let top = 2.9f + Rng.nextFloat32 &rng * 0.12f
+                    let reach = MathF.Sqrt(Rng.nextFloat32 &rng) * 0.1f
+                    let top = 2.75f + Rng.nextFloat32 &rng * 0.12f
                     let at = Vector3(8.0f + MathF.Cos angle * reach, top, 8.0f + MathF.Sin angle * reach)
                     pool.TrySpawn(at, Vector3(0.0f, -1.0f, 0.0f), pool.GrainMass index, index, 0uy) |> ignore
 
@@ -103,7 +112,7 @@ type ActiveGrainTests(output: ITestOutputHelper) =
 
     [<Fact>]
     member _.``a blade gathers a berm, feels it, and lets no grain through``() =
-        let pool = bed Clay
+        let pool = coarseBed Clay
         // A loose strip about 9 cm deep and 2.4 m long, dropped at random: a
         // neat lattice would slide off as one slab.
         let index = indexOf Topsoil
@@ -148,7 +157,7 @@ type ActiveGrainTests(output: ITestOutputHelper) =
                 then
                     through <- through + 1
 
-            let force = -pool.ToolImpulse.X / dt
+            let force = -tool.Impulse.X / dt
             // First contact is at about tick 10; compare light against loaded.
             if tick >= 10 && tick < 30 then early <- early + force / 20.0f
             if tick >= 130 then late <- late + force / 20.0f
@@ -164,18 +173,18 @@ type ActiveGrainTests(output: ITestOutputHelper) =
         Assert.True(tallest > 0.12f, $"no berm: {tallest} m (strip was 0.09 m)")
 
         // Back off: the load goes with it.
-        for _ in 1..40 do
+        for _ in 1..15 do
             let next = x - 0.8f * dt
             moveBlade tool x next
             x <- next
             pool.Step(tool, true, false, dt)
 
-        Assert.True(pool.ToolImpulse.Length() / dt < late * 0.02f)
+        Assert.True(tool.Impulse.Length() / dt < late * 0.02f)
 
     [<Fact>]
     member _.``the solver is deterministic and allocates nothing``() =
         let run () =
-            let pool = bed Clay
+            let pool = coarseBed Clay
             fillBlock pool Gravel (Vector3(8.0f, 2.0f, 8.0f)) 12 5 12
             let tool = blade ()
             let mutable x = 7.4f
@@ -199,30 +208,58 @@ type ActiveGrainTests(output: ITestOutputHelper) =
 
         Assert.Equal(run (), run ())
 
-    [<Fact>]
-    member _.``2000 grains being pushed stay inside the solver budget``() =
-        let pool = bed Clay
-        fillBlock pool Topsoil (Vector3(8.0f, 2.0f, 8.0f)) 20 5 20
+    member private _.PushBlock(threads: int, ticks: int) =
+        use dispatcher = new BepuUtilities.ThreadDispatcher(max threads 1)
+        let pool = bedWith (if threads > 1 then dispatcher else null) Clay
+        // 16 000 fine grains: 0.3 m³ of soil, about 350 kg.
+        fillBlock pool Topsoil (Vector3(8.0f, 2.0f, 8.0f)) 40 10 40
         let tool = blade ()
         let times = ResizeArray<float>()
-        let mutable x = 7.2f
+        let mutable x = 7.35f
 
-        for tick in 0..399 do
+        for tick in 0 .. ticks - 1 do
             let next = x + 0.6f * dt
             moveBlade tool x next
             x <- next
             let started = Stopwatch.GetTimestamp()
             pool.Step(tool, true, false, dt)
 
-            if tick >= 100 then
+            if tick >= ticks / 3 then
                 times.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds)
 
         times.Sort()
-        let median = times.[times.Count / 2]
-        output.WriteLine $"median {median:F2} ms, p95 {times.[times.Count * 95 / 100]:F2} ms"
-        // Target is 2 ms on the reference machine; CI hosts are slower and
-        // shared, and Debug is only a sanity bound.
-        Assert.True(median < (if TestKit.isReleaseBuild then 5.0 else 40.0), $"{median} ms")
+        struct (pool.Hash(), times.[times.Count / 2], pool)
+
+    [<Fact>]
+    member this.``the result does not depend on the thread count``() =
+        let struct (one, _, _) = this.PushBlock(1, 60)
+        let struct (two, _, _) = this.PushBlock(2, 60)
+        let struct (many, _, _) = this.PushBlock(7, 60)
+        Assert.Equal(one, two)
+        Assert.Equal(one, many)
+
+    [<Fact>]
+    member this.``16 000 grains being pushed stay inside the solver budget``() =
+        let struct (_, serial, _) = this.PushBlock(1, 150)
+        let struct (_, parallel', pool) = this.PushBlock(min 8 Environment.ProcessorCount, 150)
+        output.WriteLine $"{pool.Count} grains, {pool.ContactCount} contacts, {pool.MovingCount} moving: {serial:F1} ms on one thread, {parallel':F1} ms on {min 8 Environment.ProcessorCount}"
+        Assert.True(parallel' < (if TestKit.isReleaseBuild then 40.0 else 400.0), $"{parallel'} ms")
+
+    [<Fact>]
+    member _.``a resting heap freezes and a disturbance wakes it``() =
+        let pool = pour Topsoil
+        pool.Step(noTool, false, false, dt)
+        Assert.True(pool.MovingCount < pool.Count / 20, $"{pool.MovingCount} of {pool.Count} still moving")
+        let tool = blade ()
+        moveBlade tool 7.5f 7.5f
+        let mutable x = 7.5f
+
+        for _ in 1..60 do
+            moveBlade tool x (x + 0.01f)
+            x <- x + 0.01f
+            pool.Step(tool, true, false, dt)
+
+        Assert.True(pool.MovingCount > pool.Count / 2)
 
     [<Fact>]
     member _.``the bucket pushes a ridge ahead instead of throwing it``() =
@@ -307,7 +344,7 @@ type ActiveGrainTests(output: ITestOutputHelper) =
         let index = indexOf Topsoil
 
         // Fill the pool to the brim, crediting the ledger for the new soil.
-        while pool.TrySpawn(Vector3(3.0f + float32 (pool.Count % 50) * 0.07f, 2.1f + float32 (pool.Count / 2500) * 0.07f, 3.0f + float32 (pool.Count / 50 % 50) * 0.07f), Vector3.Zero, pool.GrainMass index, index, 0uy) do
+        while pool.TrySpawn(Vector3(3.0f + float32 (pool.Count % 100) * 0.03f, 2.1f + float32 (pool.Count / 10000) * 0.03f, 3.0f + float32 (pool.Count / 100 % 100) * 0.03f), Vector3.Zero, pool.GrainMass index, index, 0uy) do
             state.Ledger.[index] <- state.Ledger.[index] + pool.GrainMass index
 
         let mutable packets = 0
@@ -323,6 +360,87 @@ type ActiveGrainTests(output: ITestOutputHelper) =
             Assert.True(pool.Count <= pool.Capacity)
 
         Assert.True(packets > 0)
+        Assert.True(TestKit.conservationError world < 1e-6)
+
+    /// Drive a machine over a loose heap from behind (no blade there).
+    member private _.DriveInto(speed: float32, startX: float32, heapX: int, onTick: World -> Machine -> int -> unit) =
+        let world = TestKit.soilWorld Clay
+        let machine = world.SpawnMachine(Vector3(startX, 0.0f, 8.0f))
+        world.GrainsEnabled <- true
+
+        for tick in 0..479 do
+            if tick = 60 then
+                for z in 27..36 do
+                    for x in heapX .. heapX + 2 do
+                        Soil.injectLoose world.SoilState.Value (Vector3((float32 x + 0.5f) * 0.25f, 0.0f, (float32 z + 0.5f) * 0.25f)) 14.0 Topsoil
+
+            let input =
+                if tick < 60 then { InputFrame.empty with Boom = 1.0f }
+                else { InputFrame.empty with Boom = 1.0f; LeftTrack = speed; RightTrack = speed }
+
+            world.Step input |> ignore
+            onTick world machine tick
+
+        world
+
+    [<Fact>]
+    member this.``the dozer blade pushes a heap and feels it``() =
+        let mutable pushed = 0.0f
+        let mutable ahead = 0
+
+        use world =
+            this.DriveInto(0.8f, 9.0f, 44, fun world machine tick ->
+                if tick > 200 then
+                    pushed <- max pushed -(world.GrainForceOn(1).X)
+                    let chassis = world.Physics.Simulation.Bodies.[machine.Chassis].Pose.Position
+                    let pool = world.Grains.Value
+                    let mutable n = 0
+
+                    for i in 0 .. pool.Count - 1 do
+                        let at = pool.Position i - chassis
+                        if at.X > 1.15f && at.X < 1.9f && MathF.Abs at.Z < 0.7f then n <- n + 1
+
+                    ahead <- max ahead n)
+
+        output.WriteLine $"blade force {pushed:F0} N, {ahead} grains ahead"
+        Assert.True(pushed > 300.0f)
+        Assert.True(ahead > 1000)
+        Assert.True(TestKit.conservationError world < 1e-6)
+
+    [<Fact>]
+    member _.``tracks press grains into the ground``() =
+        // Reverse over a heap of live grains laid behind the machine.
+        let world, machine = grainWorld Clay
+        use world = world
+        TestKit.stepAll 60 InputFrame.empty world |> ignore
+        let pool = world.Grains.Value
+        let state = world.SoilState.Value
+        let index = indexOf Topsoil
+        let chassis () = world.Physics.Simulation.Bodies.[machine.Chassis].Pose.Position
+        let mutable rng = Rng.create 5UL
+
+        for _ in 1..2500 do
+            let at = chassis () + Vector3(-1.25f - Rng.nextFloat32 &rng * 0.5f, -0.2f + Rng.nextFloat32 &rng * 0.15f, 0.55f + (Rng.nextFloat32 &rng - 0.5f) * 0.3f)
+            if pool.TrySpawn(at, Vector3.Zero, pool.GrainMass index, index, 0uy) then
+                state.Ledger.[index] <- state.Ledger.[index] + pool.GrainMass index
+
+        let start = chassis ()
+        let mutable under = 0
+
+        for _ in 1..150 do
+            world.Step { InputFrame.empty with LeftTrack = -0.8f; RightTrack = -0.8f } |> ignore
+            let at = chassis ()
+            under <- 0
+
+            for i in 0 .. pool.Count - 1 do
+                let offset = pool.Position i - at
+                if MathF.Abs offset.X < 0.75f && MathF.Abs(MathF.Abs offset.Z - 0.55f) < 0.12f then under <- under + 1
+
+        let landed = Soil.looseDepth state (int ((start.X - 1.5f) / 0.25f)) (int ((start.Z + 0.55f) / 0.25f))
+        output.WriteLine $"moved {start.X - chassis().X:F2} m, {under} grains left under the tracks, {landed * 100.0f:F1} cm pressed in"
+        Assert.True(start.X - chassis().X > 0.6f)
+        Assert.True(under < 60, $"{under} grains stand under the tracks")
+        Assert.True(landed > 0.01f)
         Assert.True(TestKit.conservationError world < 1e-6)
 
     [<Fact>]

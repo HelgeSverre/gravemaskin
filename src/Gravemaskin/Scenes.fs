@@ -121,11 +121,78 @@ module Scenes =
                 else
                     struct (target + Vector3(2.6f, 1.6f, 2.4f), target)) }
 
+    /// Undercarriage shots. `forward` pushes a heap with the dozer blade, then
+    /// backs away; otherwise the machine reverses straight over the heap.
+    let private drive (forward: bool) =
+        let mutable target = Vector3.Zero
+
+        { Soil = FlatSoil(flat, Clay, 2.0f)
+          SpawnAt = Vector3((if forward then 9.6f else 14.4f), 0.0f, 12.0f)
+          Drive =
+            (fun world ->
+                let tick = world.Tick
+
+                if tick = 100L then
+                    if forward then heap world (48, 50) (44, 51) 0.3 Topsoil
+                    else heap world (46, 48) (43, 52) 0.2 Topsoil
+
+                let track speed =
+                    { empty with
+                        LeftTrack = speed
+                        RightTrack = speed }
+
+                if tick < 140L then { empty with Boom = 1.0f }
+                elif tick < 180L then empty
+                elif forward then
+                    if tick < 420L then track 0.85f
+                    elif tick < 450L then empty
+                    elif tick < 580L then track -0.85f
+                    else empty
+                elif tick < 680L then track -0.85f
+                else empty)
+          Camera =
+            (fun world ->
+                let chassis =
+                    match world.Machine with
+                    | Some m -> world.Physics.Simulation.Bodies.[m.Chassis].Pose.Position
+                    | None -> Vector3.Zero
+
+                let wanted = Vector3(chassis.X + (if forward then 1.1f else 0.7f), 2.15f, 12.2f)
+
+                target <-
+                    if target = Vector3.Zero then wanted else Vector3.Lerp(target, wanted, 0.08f)
+
+                struct (target + (if forward then Vector3(1.9f, 1.15f, 2.2f) else Vector3(1.9f, 1.75f, 2.3f)), target)) }
+
+    /// Swing the lowered arm sideways through a heap: stick and bucket both
+    /// shove what they meet.
+    let private sweep () =
+        { Soil = FlatSoil(flat, Clay, 2.0f)
+          SpawnAt = Vector3(10.0f, 0.0f, 12.0f)
+          Drive =
+            (fun world ->
+                let tick = world.Tick
+
+                if tick = 330L then
+                    heap world (50, 53) (52, 55) 0.42 Topsoil
+
+                if tick < 60L then empty
+                elif tick < 150L then { empty with Boom = 1.0f }
+                elif tick < 210L then { empty with Swing = 0.6f }
+                elif tick < 340L then { empty with Boom = -0.62f }
+                elif tick < 380L then empty
+                elif tick < 640L then { empty with Swing = -0.55f }
+                else empty)
+          Camera = (fun _ -> struct (Vector3(15.3f, 4.1f, 15.2f), Vector3(12.7f, 2.2f, 12.6f))) }
+
     let byName (name: string) =
         match name with
         | "dig" -> dig Topsoil false
+        | "blade" -> drive true
+        | "runover" -> drive false
+        | "sweep" -> sweep ()
         | "dig-close" -> dig Topsoil true
         | "push-sand" -> push DrySand
         | "push-clay" -> push Clay
         | "push" -> push Topsoil
-        | other -> failwith $"unknown scene '{other}' (push, push-sand, push-clay, dig, dig-close)"
+        | other -> failwith $"unknown scene '{other}' (push, push-sand, push-clay, dig, dig-close, blade, runover, sweep)"
