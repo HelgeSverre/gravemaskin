@@ -40,6 +40,17 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
     let mutable feeForce = Vector3.Zero
     // Wall-failure scratch (allocation-free after warmup).
     let wallFailures = ResizeArray<WallFailure>(16)
+    // Loose soil touching the bucket (issue #1). Created on first use; None
+    // means the packet model alone, exactly as before.
+    let mutable grains: ActiveGrainPool option = None
+    let grainTool = GrainTool(5)
+    // Low-passed reaction of the grains on the bucket, and its moment.
+    let mutable grainForce = Vector3.Zero
+    let mutable grainMoment = Vector3.Zero
+    // Columns lifted by the current activation pass.
+    let liftedColumns = Array.zeroCreate<int> 512
+    let liftedSlices = Array.zeroCreate<float32> 512
+    let liftedMass = Array.zeroCreate<float> (512 * MaterialCount)
     // Buried rocks: kinematic while buried, dynamic once exposed.
     let rockHandles = ResizeArray<BepuPhysics.BodyHandle>(64)
     let rockRadii = ResizeArray<float32>(64)
@@ -125,6 +136,7 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
         | Some m ->
             let position = physics.Simulation.Bodies.[m.Chassis].Pose.Position
             let yaw = m.Yaw
+            grains |> Option.iter (fun pool -> pool.BankAll())
 
             match soilState with
             | Some state ->
@@ -143,11 +155,46 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
         this.SpawnMachineRig(rig, position, 0.0f)
 
     /// Spawn a rig at `position` (XZ) heading `yaw` radians about +Y.
-    member _.SpawnMachineRig(rig: MachineRig, position: Vector3, yaw: float32) =
+    member this.SpawnMachineRig(rig: MachineRig, position: Vector3, yaw: float32) =
         let ground = surfaceHeight position.X position.Z
         let spawned = Machine(physics, rig, Vector3(position.X, ground + 0.01f, position.Z), yaw)
         machine <- Some spawned
+        this.FitGrains()
         spawned
+
+    /// Size the grains and their tool to the current rig.
+    member private _.FitGrains() =
+        match grains, machine with
+        | Some pool, Some m ->
+            pool.BankAll()
+            pool.SetRadius(Tuning.GrainRadius * m.Rig.Scale)
+            m.FillTool grainTool
+        | _ -> ()
+
+        grainForce <- Vector3.Zero
+        grainMoment <- Vector3.Zero
+
+    /// Loose soil at the bucket as colliding grains (true) or as ballistic
+    /// packets only (false). Switching off banks every live grain.
+    member this.GrainsEnabled
+        with get () = grains.IsSome
+        and set (enabled: bool) =
+            match enabled, grains, soilState with
+            | true, None, Some state ->
+                grains <- Some(ActiveGrainPool state)
+                this.FitGrains()
+            | false, Some pool, _ ->
+                pool.BankAll()
+                grains <- None
+                grainForce <- Vector3.Zero
+                grainMoment <- Vector3.Zero
+            | _ -> ()
+
+    /// The live grain pool, when enabled.
+    member _.Grains = grains
+
+    /// Force the grains currently put on the bucket (N), as applied.
+    member _.GrainForce = grainForce
 
     /// Cut soil waiting on the blade (kg per material) — mass in flight.
     member _.SpillPending = spillPending
@@ -223,6 +270,236 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
             if not (clumps.TrySpawn(position, velocity, mass, material)) then
                 Soil.deposit state position mass material
         | None -> ()
+
+    /// Spawn every whole grain the pool has queued, at positions from
+    /// `place`. A full pool falls back to a flying packet, never to a loss.
+    member inline private this.EmitGrains(pool: ActiveGrainPool, moisture: byte, velocity: Vector3, [<InlineIfLambda>] place: unit -> Vector3) =
+        for materialIndex in 0 .. MaterialCount - 1 do
+            let mutable mass = pool.TakeWhole materialIndex
+
+            while mass > 0.0 do
+                let at = place ()
+
+                if not (pool.TrySpawn(at, velocity, mass, materialIndex, moisture)) then
+                    this.SpawnClump(at, velocity, mass, Volume.materialOfByte (byte materialIndex))
+
+                mass <- pool.TakeWhole materialIndex
+
+    /// Break the loose terrain around the bucket into grains, in place: the
+    /// surface drops and grains fill exactly the space it left. Bank soil is
+    /// never touched — that is the cutting model's job.
+    member private this.ActivateLoose(state: SoilState, m: Machine, pool: ActiveGrainPool) =
+        let config = state.Config
+        let scale = m.Rig.Scale
+        let body = physics.Simulation.Bodies.[m.Bucket]
+        let center = grainTool.EndPosition
+        let lip = m.LipAxis
+        let lipFlat = Vector3(lip.X, 0.0f, lip.Z)
+
+        let across =
+            if lipFlat.LengthSquared() > 1e-4f then Vector3.Normalize lipFlat else Vector3.UnitZ
+
+        let along = Vector3(-across.Z, 0.0f, across.X)
+
+        // The shell's extent along the travel plane, and its underside.
+        let mutable lowest = infinityf
+        let mutable alongMin = infinityf
+        let mutable alongMax = -infinityf
+        let mutable halfWidth = 0.0f
+
+        for plate in 0 .. grainTool.PlateCount - 1 do
+            for corner in 0..7 do
+                let half = grainTool.Halves.[plate]
+
+                let offset =
+                    grainTool.Centers.[plate]
+                    + Vector3(
+                        (if corner &&& 1 = 0 then -half.X else half.X),
+                        (if corner &&& 2 = 0 then -half.Y else half.Y),
+                        (if corner &&& 4 = 0 then -half.Z else half.Z)
+                    )
+
+                let world = Vector3.Transform(offset, grainTool.EndOrientation)
+                lowest <- min lowest (center.Y + world.Y)
+                let reach = Vector3.Dot(world, along)
+                alongMin <- min alongMin reach
+                alongMax <- max alongMax reach
+                halfWidth <- max halfWidth (MathF.Abs(Vector3.Dot(world, across)))
+
+        // Reach further the way the bucket is going, so soil has broken up
+        // before the steel gets there.
+        let margin = Tuning.GrainActivationMargin * scale
+        let leadMax = Tuning.GrainLeadMax * scale
+        let lead = Math.Clamp(Vector3.Dot(body.Velocity.Linear, along) * Tuning.GrainLeadSeconds, -leadMax, leadMax)
+        let alongMin = alongMin - margin + min lead 0.0f
+        let alongMax = alongMax + margin + max lead 0.0f
+        let halfWidth = halfWidth + margin * 0.5f
+        let span = MathF.Max(MathF.Max(-alongMin, alongMax), halfWidth) * 1.42f
+        let x0 = max 0 (int ((center.X - span) / config.CellSize))
+        let x1 = min (config.CellsX - 1) (int ((center.X + span) / config.CellSize))
+        let z0 = max 0 (int ((center.Z - span) / config.CellSize))
+        let z1 = min (config.CellsZ - 1) (int ((center.Z + span) / config.CellSize))
+        let target = lowest - 0.01f * scale
+        let minSlice = Tuning.GrainMinSlice * scale
+
+        let grainBulk =
+            4.0f / 3.0f * MathF.PI * pool.Radius * pool.Radius * pool.Radius / Tuning.GrainPacking
+
+        let mutable room = pool.Capacity - pool.Count
+        let mutable lifted = 0
+
+        for cz in z0..z1 do
+            for cx in x0..x1 do
+                let toColumn =
+                    Vector3(
+                        (float32 cx + 0.5f) * config.CellSize - center.X,
+                        0.0f,
+                        (float32 cz + 0.5f) * config.CellSize - center.Z
+                    )
+
+                let reach = Vector3.Dot(toColumn, along)
+
+                if
+                    lifted < liftedColumns.Length
+                    && reach > alongMin
+                    && reach < alongMax
+                    && MathF.Abs(Vector3.Dot(toColumn, across)) < halfWidth
+                then
+                    let height = state.Heights.[state.ColumnIndex(cx, cz)]
+
+                    if height - target > minSlice then
+                        let slice = min (height - target) (Soil.looseDepth state cx cz)
+                        let needed = int (slice * config.CellSize * config.CellSize / grainBulk) + 2
+
+                        if slice > minSlice && needed <= room then
+                            Array.fill carveScratch 0 MaterialCount 0.0
+
+                            if Soil.takeLooseColumn state cx cz (height - slice) carveScratch > 0.0 then
+                                room <- room - needed
+                                liftedColumns.[lifted] <- state.ColumnIndex(cx, cz)
+                                liftedSlices.[lifted] <- slice
+                                Array.blit carveScratch 0 liftedMass (lifted * MaterialCount) MaterialCount
+                                lifted <- lifted + 1
+
+        if lifted > 0 then
+            // All columns are down before any grain is placed, so each one is
+            // placed against the final surface.
+            pool.InvalidateGround()
+
+            for entry in 0 .. lifted - 1 do
+                let column = liftedColumns.[entry]
+                let cx = column % config.CellsX
+                let cz = column / config.CellsX
+                let slice = liftedSlices.[entry]
+                let struct (_, moisture) =
+                    Soil.surfaceSample
+                        state
+                        ((float32 cx + 0.5f) * config.CellSize)
+                        ((float32 cz + 0.5f) * config.CellSize)
+
+                for i in 0 .. MaterialCount - 1 do
+                    let mass = liftedMass.[entry * MaterialCount + i]
+
+                    if mass > 0.0 then
+                        pool.AddPending(
+                            i,
+                            mass,
+                            Vector3((float32 cx + 0.5f) * config.CellSize, 0.0f, (float32 cz + 0.5f) * config.CellSize)
+                        )
+
+                this.EmitGrains(pool, moisture, Vector3.Zero, (fun () ->
+                    // The smoothed surface spreads one column's height over
+                    // its neighbours; spread the grains the same way.
+                    let jitter () = Rng.nextFloat32 &rng - 0.5f
+                    let x = (float32 cx + 0.5f + jitter () + jitter () * 0.5f) * config.CellSize
+                    let z = (float32 cz + 0.5f + jitter () + jitter () * 0.5f) * config.CellSize
+                    Vector3(x, pool.GroundHeight(x, z) + pool.Radius + Rng.nextFloat32 &rng * slice, z)))
+
+    /// Grains lying in the bowl become payload: the load scalar carries their
+    /// weight, frees their solver cost, and pours out again as grains.
+    member private _.ScoopGrains(m: Machine, pool: ActiveGrainPool, held: bool) =
+        let inverse = Quaternion.Conjugate grainTool.EndOrientation
+        let carry = physics.Simulation.Bodies.[m.Bucket].Velocity.Linear
+        let limit = if held then 1.0 else float m.Retention
+        let room = limit * m.Rig.BucketVolumeM3 - m.LoadedVolume
+        let inner = grainTool.BowlHalf - Vector3(pool.Radius)
+
+        if room > 0.0 then
+            let mutable left = room
+            let mutable i = 0
+
+            while i < pool.Count do
+                let local = Vector3.Transform(pool.Position i - grainTool.EndPosition, inverse) - grainTool.BowlCenter
+
+                if
+                    MathF.Abs local.X < inner.X
+                    && MathF.Abs local.Y < inner.Y
+                    && MathF.Abs local.Z < inner.Z
+                    && (pool.Velocity i - carry).LengthSquared() < 1.0f
+                then
+                    let materialIndex = int pool.Materials.[i]
+                    let mass = pool.Masses.[i]
+                    let volume = mass / float (Volume.looseDensity (Tuning.soil (Volume.materialOfByte pool.Materials.[i])) / 1.0f<kg/m^3>)
+
+                    if volume <= left then
+                        let taken = m.TryAbsorb(mass, materialIndex)
+
+                        if taken = mass then
+                            left <- left - volume
+                            pool.RemoveAt i
+                        else
+                            // No room after all: hand it straight back.
+                            m.TryAbsorb(-taken, materialIndex) |> ignore
+                            i <- i + 1
+                    else
+                        i <- i + 1
+                else
+                    i <- i + 1
+
+    /// The grain side of a tick, after the rigid bodies moved: sweep the
+    /// bucket through the grains and read back what they push with.
+    member private this.GrainTick(state: SoilState, pool: ActiveGrainPool) =
+        match machine with
+        | Some m ->
+            m.MoveTool grainTool
+            // Waking takes more than falling asleep did.
+            let threshold = Tuning.GrainParkedSpeed * (if pool.Asleep then 3.0f else 1.0f)
+            let parked = grainTool.Speed Tuning.FixedDt < threshold
+
+            pool.Step(grainTool, true, parked, Tuning.FixedDt)
+
+            if not pool.Asleep then
+                this.ScoopGrains(m, pool, lastCutDepth > 0.0f)
+
+            // What the machine must push back with is capped by its cylinders,
+            // exactly like the cutting force. Smoothed so single impacts of a
+            // 200 g crumb don't rattle the arm.
+            let force = pool.ToolImpulse / Tuning.FixedDt
+            let moment = pool.ToolMoment / Tuning.FixedDt
+
+            // Any impulse at all keeps a BEPU body awake, so a sleeping pile
+            // must let go of the arm — gently: dropping several hundred
+            // newtons at once springs it and wakes everything again.
+            if pool.Asleep then
+                grainForce <- grainForce * 0.95f
+                grainMoment <- grainMoment * 0.95f
+            else
+                grainForce <- Vector3.Lerp(grainForce, force, Tuning.GrainForceSmoothing)
+                grainMoment <- Vector3.Lerp(grainMoment, moment, Tuning.GrainForceSmoothing)
+
+            let size = grainForce.Length()
+
+            if size > 1.0f then
+                let cap = m.AvailableForceAt(grainTool.EndPosition, -grainForce / size)
+
+                if Single.IsFinite cap && size > cap then
+                    grainForce <- grainForce * (cap / size)
+                    grainMoment <- grainMoment * (cap / size)
+
+            if tick % int64 Tuning.GrainSettleInterval = 0L then
+                pool.Settle(grainTool, Tuning.GrainKeepRadius * m.Rig.Scale) |> ignore
+        | None ->
+            pool.Step(grainTool, false, true, Tuning.FixedDt)
 
     /// Turn pending spill into clumps at the blade: whole shovelfuls while
     /// cutting, everything that's left once the cut stops.
@@ -437,8 +714,25 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
                                 else
                                     0.0
 
-                            spillPending.[materialIndex] <-
-                                spillPending.[materialIndex] + carveScratch.[materialIndex] - absorbed
+                            let spilled = carveScratch.[materialIndex] - absorbed
+
+                            match grains with
+                            | Some pool -> pool.AddPending(materialIndex, spilled, edge)
+                            | None -> spillPending.[materialIndex] <- spillPending.[materialIndex] + spilled
+
+                    match grains with
+                    | Some pool ->
+                        // Broken out right where the teeth sheared it, moving
+                        // with them: the berm then forms by being pushed.
+                        pool.InvalidateGround()
+
+                        this.EmitGrains(pool, moistByte, edgeVelocity * 0.5f, (fun () ->
+                            let side = (Rng.nextFloat32 &rng - 0.5f) * m.CutWidth
+                            let forward = Rng.nextFloat32 &rng * 0.2f * scale
+                            let at = edge + lip * side + heading * forward
+                            let floor = MathF.Max(pool.GroundHeight(at.X, at.Z) + pool.Radius, at.Y)
+                            Vector3(at.X, floor + Rng.nextFloat32 &rng * depth, at.Z)))
+                    | None -> ()
 
                 // Reaction opposing the cut: the soil's demand, clamped by
                 // what the machine can deliver (see the gate above). The
@@ -473,24 +767,53 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
 
                 bucketRef.ApplyImpulse(feeForce * Tuning.FixedDt, edge - bucketRef.Pose.Position)
 
-            // The shell ploughs loose spoil: a berm or dumped pile is not a
+            // Grains push back on the shell with their real contact forces.
+            match grains with
+            | Some pool when grainForce.LengthSquared() > 1.0f ->
+                let mutable bucketRef = physics.Simulation.Bodies.[m.Bucket]
+
+                if not bucketRef.Awake && not pool.Asleep then
+                    bucketRef.Awake <- true
+
+                bucketRef.ApplyLinearImpulse(grainForce * Tuning.FixedDt)
+                bucketRef.ApplyAngularImpulse(grainMoment * Tuning.FixedDt)
+            | _ -> ()
+
+            let bucketBody = physics.Simulation.Bodies.[m.Bucket]
+
+            // Loose soil the bucket is about to meet breaks into grains.
+            match grains with
+            | Some pool when
+                tick % int64 Tuning.GrainActivationInterval = 0L
+                && grainTool.Speed Tuning.FixedDt > Tuning.GrainParkedSpeed
+                ->
+                this.ActivateLoose(state, m, pool)
+            | _ -> ()
+
+            // Packet model, or a grain pool with no room left: the shell
+            // ploughs loose spoil. A berm or dumped pile is not a
             // wall. Whatever loose soil the bucket body overlaps is pushed
             // off ahead of its motion — so the bucket can sweep, grade and
             // backfill, and never jams against its own windrow.
-            let bucketBody = physics.Simulation.Bodies.[m.Bucket]
             let bodyCenter = bucketBody.Pose.Position
             let ploughRadius = Tuning.PloughRadius * scale
             Array.fill carveScratch 0 MaterialCount 0.0
             let mutable ploughed = 0.0
 
-            for i in -1..1 do
-                ploughed <-
-                    ploughed
-                    + Soil.ploughLoose
-                        state
-                        (bodyCenter + m.LipAxis * (float32 i * 0.2f * scale))
-                        ploughRadius
-                        carveScratch
+            let packets =
+                match grains with
+                | Some pool -> pool.Count > pool.Capacity - 64
+                | None -> true
+
+            if packets then
+                for i in -1..1 do
+                    ploughed <-
+                        ploughed
+                        + Soil.ploughLoose
+                            state
+                            (bodyCenter + m.LipAxis * (float32 i * 0.2f * scale))
+                            ploughRadius
+                            carveScratch
 
             if ploughed > 0.0 then
                 let push = Vector3(bucketBody.Velocity.Linear.X, 0.0f, bucketBody.Velocity.Linear.Z)
@@ -543,7 +866,19 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
                 let lip = m.LipAxis
                 let mutable left = released
 
-                for pieceIndex in 1..pieces do
+                match grains with
+                | Some pool ->
+                    left <- 0.0
+                    pool.AddPending(materialIndex, released, edge)
+
+                    this.EmitGrains(pool, 0uy, pourVelocity, (fun () ->
+                        let side = (Rng.nextFloat32 &rng - 0.5f) * (m.CutWidth - 2.0f * pool.Radius)
+                        let drop = Rng.nextFloat32 &rng * 0.12f * scale
+                        let out = (Rng.nextFloat32 &rng - 0.5f) * 0.12f * scale
+                        edge + lip * side + Vector3.Cross(lip, Vector3.UnitY) * out - Vector3(0.0f, drop, 0.0f)))
+                | None -> ()
+
+                for pieceIndex in 1 .. (if left > 0.0 then pieces else 0) do
                     let mass = if pieceIndex = pieces then left else piece
                     left <- left - mass
                     let across = (Rng.nextFloat32 &rng - 0.5f) * 2.0f * m.CutSpan
@@ -752,6 +1087,8 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
         match soilState with
         | None -> ()
         | Some state ->
+            grains |> Option.iter (fun pool -> pool.BankAll())
+
             // Bank every live clump where it is.
             while clumps.Count > 0 do
                 Soil.deposit state (clumps.Position 0) clumps.Masses.[0] (Volume.materialOfByte clumps.Materials.[0])
@@ -1033,6 +1370,16 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
         sample.BodyCount <- float32 physics.AllBodyCount
         sample.ClumpCount <- float32 clumps.Count
 
+        match grains with
+        | Some pool ->
+            sample.GrainCount <- float32 pool.Count
+            sample.GrainKg <- float32 pool.TotalMass
+            sample.GrainForce <- grainForce.Length()
+        | None ->
+            sample.GrainCount <- 0.0f
+            sample.GrainKg <- 0.0f
+            sample.GrainForce <- 0.0f
+
         match machine with
         | Some m ->
             this.FillLinkageTelemetry(sample, m)
@@ -1076,6 +1423,11 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
         match soilState with
         | Some state ->
             clumps.Step(state, Tuning.FixedDt)
+
+            match grains with
+            | Some pool -> this.GrainTick(state, pool)
+            | None -> ()
+
             Soil.settleTick state wallFailures
 
             // Cohesive wedge failures tumble off the face as clumps — split
@@ -1151,6 +1503,24 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
                 System.MathF.Cbrt(volume * 3.0f / (4.0f * System.MathF.PI))
                 |> max Clumps.MinRadius
                 |> min Clumps.MaxRadius
+
+        match grains with
+        | Some pool ->
+            if snapshot.GrainIds.Length < pool.Capacity then
+                snapshot.GrainIds <- Array.zeroCreate pool.Capacity
+                snapshot.GrainMaterials <- Array.zeroCreate pool.Capacity
+                snapshot.GrainPositions <- Array.zeroCreate pool.Capacity
+                snapshot.GrainPrevious <- Array.zeroCreate pool.Capacity
+
+            snapshot.GrainCount <- pool.Count
+            snapshot.GrainRadius <- pool.Radius
+
+            for i in 0 .. pool.Count - 1 do
+                snapshot.GrainIds.[i] <- pool.Ids.[i]
+                snapshot.GrainMaterials.[i] <- pool.Materials.[i]
+                snapshot.GrainPositions.[i] <- pool.Position i
+                snapshot.GrainPrevious.[i] <- pool.PreviousPosition i
+        | None -> snapshot.GrainCount <- 0
 
         match machine with
         | Some m -> m.FillSnapshot snapshot

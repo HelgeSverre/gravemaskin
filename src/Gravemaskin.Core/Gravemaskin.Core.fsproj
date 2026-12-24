@@ -15,6 +15,7 @@
     <Compile Include="Soil/Particles.fs" />
     <Compile Include="Soil/Collision.fs" />
     <Compile Include="Soil/Api.fs" />
+    <Compile Include="Soil/ActiveGrains.fs" />
     <Compile Include="Soil/Grains.fs" />
     <Compile Include="Excavator/Linkage.fs" />
     <Compile Include="Excavator/Fee.fs" />

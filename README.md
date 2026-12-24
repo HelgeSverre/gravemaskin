@@ -51,6 +51,10 @@ compact it into ruts — the ground remembers.
 - Written in F#. Yes, the excavator game is functional-first. The dirt is the
   only thing allowed to be filthy.
 
+- Loose soil around the bucket is **colliding grains**: it piles up in front of
+  the steel, spills round the ends, fills the bowl, pours out, and pushes back.
+  Away from the bucket it settles into the terrain, every kilogram accounted for.
+
 Also: **gamepad support** — dual sticks for the implement (ISO or SAE), triggers
 and bumpers per track, Y/Triangle for the machine menu, L3 for a look-around
 camera, and F2 for a raw input overlay when a pad misbehaves.
@@ -71,7 +75,8 @@ stockpiles to load from, a knoll, a flooded gravel pit, a creek, spruce and
 boulders — over grass, sand, gravel and clay strata. Playable and built in
 the open. macOS, Windows, and Linux.
 `just run` starts it; F1 toggles a free camera with a terrain-sculpting
-brush; F5/F9 save and load; `--machine 320` brings the big iron; `--demo` runs a scripted dig loop.
+brush; F5/F9 save and load; `--packets` runs the older loose-soil model;
+`--scene push` (or `dig`, `dig-close`) plays a scripted stage, and `--capture <dir>` records it; `--machine 320` brings the big iron; `--demo` runs a scripted dig loop.
 
 Developer things live in [`SPEC.md`](SPEC.md) (the phased plan) and
 [`docs/research/`](docs/research/) (the engineering research behind the soil

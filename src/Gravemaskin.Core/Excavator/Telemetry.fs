@@ -185,6 +185,11 @@ type TelemetrySample() =
     /// Number of live rigid bodies the payload is being carried by (0 for
     /// the current packet model — packets are not bodies).
     member val ClumpCount = 0.0f with get, set
+    /// Colliding grains around the bucket: how many, their mass (kg) and the
+    /// force they put on the bucket (N). Zero with grains disabled.
+    member val GrainCount = 0.0f with get, set
+    member val GrainKg = 0.0f with get, set
+    member val GrainForce = 0.0f with get, set
 
 /// Column schema for CSV export and plotting. One list drives both, so the
 /// file on disk and every figure label stay in agreement.
@@ -284,7 +289,10 @@ module Telemetry =
           "stall", (fun s -> float s.StallActive)
           "tip_warning", (fun s -> float s.TipWarning)
           "bodies", (fun s -> float s.BodyCount)
-          "packets", (fun s -> float s.ClumpCount) ]
+          "packets", (fun s -> float s.ClumpCount)
+          "grains", (fun s -> float s.GrainCount)
+          "grain_kg", (fun s -> float s.GrainKg)
+          "grain_force", (fun s -> float s.GrainForce) ]
 
     /// FNV-1a over every numeric column. Two runs of a scenario must agree
     /// bit-for-bit when the fixed-rate determinism promise holds.

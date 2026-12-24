@@ -543,7 +543,7 @@ void main()
     let clodInstanceVbo = gl.GenBuffer()
     // xyz + radius + rgb per instance.
     let instanceFloats = 7
-    let instanceScratch = Array.zeroCreate<float32> ((Clumps.MaxClumps * 3 + 400) * instanceFloats)
+    let instanceScratch = Array.zeroCreate<float32> ((Clumps.MaxClumps * 3 + Tuning.GrainCapacity * 2 + 400) * instanceFloats)
 
     // Grain layer: its own VAO over the 20-tri mesh; pool grains + clump
     // clusters share one big instance buffer.
@@ -1268,6 +1268,26 @@ void main()
                     (radius * (0.55f + hash01 (seed + 3) * 0.4f))
                     (baseColor * (0.88f + hash01 (seed + 4) * 0.24f))
 
+        // Active grains: one lumpy clod each, a bit bigger than its contact
+        // sphere so neighbours merge into a mass, plus a smaller one tucked
+        // against it. Size and shade vary by id, never by frame.
+        for i in 0 .. current.GrainCount - 1 do
+            let seed = current.GrainIds.[i] * 17
+            let at = Vector3.Lerp(current.GrainPrevious.[i], current.GrainPositions.[i], alpha)
+            // Loose fill renders 25% lighter than bank, with the warm cast of
+            // its detail texture; match it, less a touch for fresh damp.
+            let color = materialColor current.GrainMaterials.[i] * Vector3(1.2f, 1.13f, 1.02f)
+            let size = current.GrainRadius
+
+            pushClod at.X at.Y at.Z (size * (0.95f + hash01 seed * 0.65f)) (color * (0.86f + hash01 (seed + 1) * 0.24f))
+
+            pushClod
+                (at.X + (hash01 (seed + 2) - 0.5f) * size * 2.2f)
+                (at.Y + (hash01 (seed + 3) - 0.6f) * size * 1.4f)
+                (at.Z + (hash01 (seed + 4) - 0.5f) * size * 2.2f)
+                (size * (0.35f + hash01 (seed + 5) * 0.4f))
+                (color * (0.8f + hash01 (seed + 6) * 0.36f))
+
         // Payload: a mound of clods in the bowl that grows with the load.
         if current.MachinePartCount > 4 && current.PayloadKg > 0.5f then
             let part = 4
@@ -1290,13 +1310,15 @@ void main()
             let fill = Math.Clamp(current.PayloadKg / MathF.Max(current.PayloadCapacityKg, 1.0f), 0.05f, 1.0f)
             let heapColor = materialColor current.PayloadMaterial * 0.86f
 
-            for k in 0 .. 5 + int (fill * 20.0f) do
+            for k in 0 .. 8 + int (fill * 44.0f) do
                 // Wide and low when nearly empty, heaped over the lip when full.
                 let localPosition =
                     Vector3(
-                        (hash01 (k * 11 + 1) - 0.45f) * 0.36f,
-                        -0.13f + hash01 (k * 11 + 3) * 0.3f * fill,
-                        (hash01 (k * 11 + 5) - 0.5f) * 0.44f
+                        // Kept a clod's radius inside the shell, or lumps
+                        // show through the steel.
+                        (hash01 (k * 11 + 1) - 0.62f) * 0.27f,
+                        -0.08f + hash01 (k * 11 + 3) * 0.24f * fill,
+                        (hash01 (k * 11 + 5) - 0.5f) * 0.36f
                     )
                     * scaleFactor
 
@@ -1308,7 +1330,7 @@ void main()
                     world.X
                     world.Y
                     world.Z
-                    (scaleFactor * (0.06f + hash01 (k * 11 + 7) * 0.05f))
+                    (scaleFactor * (0.045f + hash01 (k * 11 + 7) * 0.035f))
                     (heapColor * (0.85f + hash01 (k * 11 + 9) * 0.3f))
 
         // Rocks: same instancing, boulder grey.

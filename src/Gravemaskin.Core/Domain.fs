@@ -175,6 +175,15 @@ type RenderSnapshot(capacity: int) =
     member val VelocityY = Array.zeroCreate<float32> capacity
     member val VelocityZ = Array.zeroCreate<float32> capacity
     member val Materials = Array.zeroCreate<byte> capacity
+    /// Active grains (Soil/ActiveGrains.fs). Each carries its own previous
+    /// position, so the shell needs no search to interpolate them.
+    /// Sized once, by the first snapshot taken with grains enabled.
+    member val GrainCount = 0 with get, set
+    member val GrainRadius = 0.0f with get, set
+    member val GrainIds: int[] = Array.empty with get, set
+    member val GrainMaterials: byte[] = Array.empty with get, set
+    member val GrainPositions: Vector3[] = Array.empty with get, set
+    member val GrainPrevious: Vector3[] = Array.empty with get, set
     member val MachinePartCount = 0 with get, set
     member val MachinePositions = Array.zeroCreate<Vector3> 8
     member val MachineOrientations = Array.zeroCreate<Quaternion> 8

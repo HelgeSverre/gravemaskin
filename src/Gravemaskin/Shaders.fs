@@ -293,9 +293,12 @@ out vec3 vWorld;
 void main()
 {
     // Hash-deform per vertex per instance: clods, not marbles — lumpy,
-    // and squashed as if they had slumped under their own weight.
-    float wobble = fract(sin(dot(position.xy * 3.1 + position.zz + instance.xz, vec2(12.9898, 78.233))) * 43758.5453);
-    float squash = 0.62 + 0.3 * fract(sin(dot(instance.xz, vec2(41.3, 17.7))) * 9631.7);
+    // and squashed as if they had slumped under their own weight. Keyed to
+    // the instance's shade and size, which stay with a clod for life; keyed
+    // to its position, moving clods changed shape every frame.
+    vec2 key = vec2(instanceColor.r * 57.0 + instance.w * 311.0, instanceColor.g * 83.0);
+    float wobble = fract(sin(dot(position.xy * 3.1 + position.zz + key, vec2(12.9898, 78.233))) * 43758.5453);
+    float squash = 0.62 + 0.3 * fract(sin(dot(key, vec2(41.3, 17.7))) * 9631.7);
     vec3 local = position * vec3(1.0, squash, 1.0) * instance.w * mix(0.7, 1.2, wobble);
     vec3 world = instance.xyz + local;
     vNormal = normalize(position);
@@ -317,6 +320,8 @@ out vec4 fragColor;
         + """
 void main()
 {
-    fragColor = vec4(shade(vColor, vNormal, vWorld, 0.0), 1.0);
+    // Mostly the lump's real facets: smooth normals turn dirt into beads.
+    vec3 facet = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
+    fragColor = vec4(shade(vColor, normalize(mix(vNormal, facet, 0.65)), vWorld, 0.0), 1.0);
 }
 """

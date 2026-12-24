@@ -53,6 +53,7 @@ module TestKit =
         | Some state ->
             let totals = Soil.massTotals state
             world.Clumps.AddMassTotals totals
+            world.Grains |> Option.iter (fun pool -> pool.AddMassTotals totals)
 
             // Payload in the bucket is mass in flight, not mass lost.
             match world.Machine with
@@ -77,6 +78,38 @@ module TestKit =
 
             worst
 
+    /// Tuck the arm in and set the bucket down with its back upright, then
+    /// drive it through a loose ridge, back off, and park. Total 1200 ticks.
+    /// The whole run stays inside one 8 m collision tile.
+    let pushRidge (world: World) (material: SoilMaterial) (onTick: int -> unit) =
+        let empty = InputFrame.empty
+        let state = world.SoilState.Value
+
+        for tick in 0..1199 do
+            if tick = 540 then
+                let density = float (Volume.looseDensity (Tuning.soil material) / 1.0f<kg/m^3>)
+
+                for z in 27..36 do
+                    for x in 51..54 do
+                        let at = System.Numerics.Vector3((float32 x + 0.5f) * 0.25f, 0.0f, (float32 z + 0.5f) * 0.25f)
+                        Soil.injectLoose state at (0.36 * 0.0625 * density) material
+
+            let track speed = { empty with LeftTrack = speed; RightTrack = speed }
+
+            let input =
+                if tick < 60 then empty
+                elif tick < 200 then { empty with Boom = 1.0f }
+                elif tick < 400 then { empty with Stick = -1.0f }
+                elif tick < 522 then { empty with Boom = -0.4f }
+                elif tick < 580 then empty
+                elif tick < 820 then track 0.8f
+                elif tick < 850 then empty
+                elif tick < 970 then track -0.8f
+                else empty
+
+            world.Step input |> ignore
+            onTick tick
+
     /// FNV-1a over the soil arrays + ledger — the determinism gate's second
     /// half (poses alone don't catch a nondeterministic soil pipeline).
     let hashSoil (world: World) =
@@ -97,6 +130,10 @@ module TestKit =
             for i in 0 .. state.Ledger.Length - 1 do
                 hash <- (hash ^^^ uint64 (System.BitConverter.DoubleToUInt64Bits state.Ledger.[i])) * 1099511628211UL
                 hash <- (hash ^^^ uint64 (System.BitConverter.DoubleToUInt64Bits state.Unbanked.[i])) * 1099511628211UL
+
+            match world.Grains with
+            | Some pool -> hash <- (hash ^^^ pool.Hash()) * 1099511628211UL
+            | None -> ()
 
             hash
 

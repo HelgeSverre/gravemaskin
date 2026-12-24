@@ -175,6 +175,7 @@ module Scenarios =
         | Some state ->
             let totals = Soil.massTotals state
             world.Clumps.AddMassTotals totals
+            world.Grains |> Option.iter (fun pool -> pool.AddMassTotals totals)
 
             match world.Machine with
             | Some machine ->
@@ -562,6 +563,135 @@ module Scenarios =
     let digClay () = digScenario "soil.dig-cycle-clay" Clay 900 false
     let fullCycle () = digScenario "system.dig-swing-dump" Topsoil 1400 true
 
+    /// Issue #1: the bucket's back pushes a loose ridge, backs off, parks.
+    /// Run with the packet model and with colliding grains.
+    let private pushBerm (name: string) (material: SoilMaterial) (withGrains: bool) : Scenario =
+        // The sample object can't see the world, so the forcing hook (which
+        // forces nothing here) measures into these before each step.
+        let mutable bermKg = 0.0
+        let mutable sideKg = 0.0
+        let mutable highest = 0.0
+
+        let measure (world: World) (machine: Machine) (tick: int) =
+            let state = world.SoilState.Value
+            let cell = state.Config.CellSize
+
+            if tick = 540 then
+                let density = float (Volume.looseDensity (Tuning.soil material) / 1.0f<kg/m^3>)
+
+                for z in 27..36 do
+                    for x in 51..54 do
+                        let at = Vector3((float32 x + 0.5f) * cell, 0.0f, (float32 z + 0.5f) * cell)
+                        Soil.injectLoose state at (0.36 * 0.0625 * density) material
+
+            if tick % 5 = 0 then
+                let bucket = world.Physics.Simulation.Bodies.[machine.Bucket].Pose.Position
+                let density = float (Volume.looseDensity (Tuning.soil material) / 1.0f<kg/m^3>)
+                bermKg <- 0.0
+                sideKg <- 0.0
+                highest <- 0.0
+
+                // Ahead of the bucket within its width, and beside/behind it.
+                let count (at: Vector3) (kg: float) =
+                    let dx = at.X - bucket.X
+                    let dz = MathF.Abs(at.Z - bucket.Z)
+
+                    if dx > 0.2f && dx < 1.0f && dz < 0.4f then bermKg <- bermKg + kg
+                    elif dx > -1.0f && dx <= 0.2f && dz >= 0.35f && dz < 1.0f then sideKg <- sideKg + kg
+
+                for z in 0 .. state.Config.CellsZ - 1 do
+                    for x in 0 .. state.Config.CellsX - 1 do
+                        let depth = Soil.looseDepth state x z
+
+                        if depth > 0.0f then
+                            let at = Vector3((float32 x + 0.5f) * cell, 0.0f, (float32 z + 0.5f) * cell)
+                            count at (float (depth * cell * cell) * density)
+
+                for i in 0 .. world.Clumps.Count - 1 do
+                    count (world.Clumps.Position i) world.Clumps.Masses.[i]
+                    highest <- max highest (float (world.Clumps.Position(i).Y - 2.0f))
+
+                match world.Grains with
+                | Some pool ->
+                    for i in 0 .. pool.Count - 1 do
+                        count (pool.Position i) pool.Masses.[i]
+                        highest <- max highest (float (pool.Position(i).Y - 2.0f))
+                | None -> ()
+
+        { Name = name
+          Purpose = "The back of the bucket pushes a loose ridge: does the soil gather, spill and push back?"
+          Notes =
+            "A 0.36 m ridge of loose soil on a clay bank. The bucket is set down with its back \
+             upright, driven about 2 m at a constant height, backed off and parked. Berm = soil \
+             0.2-1.0 m ahead within 0.8 m of width; side = soil beside and behind the bucket."
+          Seed = 777UL
+          Create = (fun () -> soilWorld 777UL Clay)
+          Spawn =
+            (fun world ->
+                let machine = world.SpawnMachine(Vector3(9.0f, 0.0f, 8.0f))
+                world.GrainsEnabled <- withGrains
+                machine)
+          Ticks = 1200
+          Input =
+            (fun tick ->
+                if tick < 60 then empty
+                elif tick < 200 then input 1.0f 0.0f 0.0f 0.0f 0.0f 0.0f
+                elif tick < 400 then input 0.0f -1.0f 0.0f 0.0f 0.0f 0.0f
+                elif tick < 522 then input -0.4f 0.0f 0.0f 0.0f 0.0f 0.0f
+                elif tick < 580 then empty
+                elif tick < 820 then input 0.0f 0.0f 0.0f 0.0f 0.8f 0.8f
+                elif tick < 850 then empty
+                elif tick < 970 then input 0.0f 0.0f 0.0f 0.0f -0.8f -0.8f
+                else empty)
+          Force = Some measure
+          ExtraColumns =
+            [ "berm_kg", (fun _ -> bermKg)
+              "side_kg", (fun _ -> sideKg)
+              "highest_m", (fun _ -> highest) ]
+          SampleEvery = 5
+          Plots =
+            [ PlotSpec.ofTime "Soil gathered ahead and spilled aside" "kg" [ "berm_kg"; "side_kg" ]
+              PlotSpec.ofTime "Force of the soil on the bucket" "N" [ "grain_force" ]
+              PlotSpec.ofTime "Highest loose soil above the bank" "m" [ "highest_m" ]
+              PlotSpec.ofTime "Live grains" "count" [ "grains" ] ]
+          Evaluate =
+            Some(fun world _ columns ->
+                let error = conservationError world
+                let ticks = Columns.get columns "tick"
+
+                let during (name: string) (from: float) (until: float) =
+                    Columns.get columns name
+                    |> Array.mapi (fun i value -> ticks.[i], value)
+                    |> Array.filter (fun (tick, _) -> tick >= from && tick < until)
+                    |> Array.map snd
+
+                let berm = during "berm_kg" 700.0 820.0 |> Array.max
+                let side = during "side_kg" 700.0 820.0 |> Array.max
+                let peakForce = during "grain_force" 580.0 820.0 |> Array.max
+                let parked = during "grain_force" 1150.0 1200.0 |> Array.max
+                let top = during "highest_m" 600.0 820.0 |> Array.max
+
+                [ pass "mass is conserved" "< 1e-6 relative" $"{error:E2}" (error < 1e-6)
+                  info "peak berm ahead of the bucket" "kg" $"{format berm} kg"
+                  info "peak soil beside the bucket" "kg" $"{format side} kg"
+                  info "peak force on the bucket" "N" $"{format peakForce} N"
+                  info "highest flying or piled soil" "ridge is 0.36 m" $"{format top} m" ]
+                @ (if withGrains then
+                       [ pass "the berm pushes back" "> 500 N" $"{format peakForce} N" (peakForce > 500.0)
+                         pass "nothing is thrown" "< 0.9 m" $"{format top} m" (top < 0.9)
+                         pass
+                             "the load fades after backing off"
+                             "< 25% of peak"
+                             $"{format parked} N"
+                             (parked < peakForce * 0.25) ]
+                   else
+                       [])) }
+
+    let pushPackets () = pushBerm "soil.push-berm-packets" Topsoil false
+    let pushTopsoil () = pushBerm "soil.push-berm-topsoil" Topsoil true
+    let pushSand () = pushBerm "soil.push-berm-sand" DrySand true
+    let pushClay () = pushBerm "soil.push-berm-clay" Clay true
+
     // ---------------------------------------------------------------------
     // Tracks
     // ---------------------------------------------------------------------
@@ -674,7 +804,11 @@ module Scenarios =
           fullCycle ()
           drawbar ()
           pivot ()
-          performance () ]
+          performance ()
+          pushPackets ()
+          pushTopsoil ()
+          pushSand ()
+          pushClay () ]
 
     let determinismPair () = digCycle ()
 

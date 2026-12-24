@@ -94,6 +94,16 @@ let main args =
            "quarter", Vector3(2.6f, 1.5f, 2.6f)
            "quarter-rear", Vector3(-2.4f, 1.4f, 2.4f) |]
     let demoMode = args |> Array.contains "--demo"
+    // Loose soil at the bucket is colliding grains; `--packets` runs the older
+    // ballistic-packet model for comparison.
+    let useGrains = not (args |> Array.contains "--packets")
+    // Scripted stage with its own soil, input and camera: `--scene push`.
+    let scene = argValue "--scene" |> Option.map Scenes.byName
+    // One BMP per rendered frame at a fixed 30 fps of simulated time, however
+    // slowly the frames render.
+    let captureDir = argValue "--capture"
+    // Ticks to rush through before the first captured frame.
+    let captureFrom = argValue "--capture-from" |> Option.map int64 |> Option.defaultValue 0L
 
     let screenshotPath = argValue "--screenshot"
     let mutable settings = Settings.load ()
@@ -147,7 +157,7 @@ let main args =
     let menuOpenToggle = Latch()
     let mutable menuOpen = false
     let helpToggle = Latch()
-    let mutable helpOpen = previewDir.IsNone && not demoMode
+    let mutable helpOpen = previewDir.IsNone && not demoMode && scene.IsNone
     let saveToggle = Latch()
     let loadToggle = Latch()
     // Gamepad: connection, mapping and camera mode in one object; the raw
@@ -229,7 +239,9 @@ let main args =
         input <- window.CreateInput()
 
         world <-
-            if previewDir.IsSome then
+            if scene.IsSome then
+                new World(0xD16D16UL, Sim.defaultThreadCount, Some(scene.Value.Soil))
+            elif previewDir.IsSome then
                 // Clean flat stage for model previews.
                 let config =
                     { CellSize = 0.25f
@@ -249,14 +261,17 @@ let main args =
             |> Option.defaultValue Tuning.tb216Rig
 
         let spawnAt =
-            if previewDir.IsSome then
+            if scene.IsSome then
+                scene.Value.SpawnAt
+            elif previewDir.IsSome then
                 Vector3(12.0f, 0.0f, 12.0f)
             else
                 Vector3(32.0f, 0.0f, 32.0f)
 
         world.SpawnMachineRig(rig, spawnAt) |> ignore
+        world.GrainsEnabled <- useGrains
 
-        if previewDir.IsNone then
+        if previewDir.IsNone && scene.IsNone then
             world.SeedRocks 48
             world.SeedScenery()
         grains <- GrainPool(120_000, state)
@@ -277,6 +292,11 @@ let main args =
             orbitDistance <- Math.Clamp(orbitDistance - scroll.Y * 1.2f, 3.0f, 30.0f)))
 
     window.add_Update (fun elapsed ->
+        let elapsed =
+            if captureDir.IsNone then elapsed
+            elif world.Tick < captureFrom then 0.25
+            else 1.0 / 30.0
+
         let keyboard = input.Keyboards.[0]
         let mouse = input.Mice.[0]
 
@@ -337,7 +357,11 @@ let main args =
         lastMouse <- mouseNow
 
         let forward =
-            if previewDir.IsSome then
+            if scene.IsSome then
+                let struct (position, target) = scene.Value.Camera world
+                cameraPosition <- position
+                Vector3.Normalize(target - position)
+            elif previewDir.IsSome then
                 // Preview mode owns the camera (set per-angle in the render loop).
                 cameraForward
             elif flyMode then
@@ -401,6 +425,7 @@ let main args =
             | Some loadedWorld ->
                 (world :> IDisposable).Dispose()
                 world <- loadedWorld
+                world.GrainsEnabled <- useGrains
                 state <- world.SoilState.Value
                 grains <- GrainPool(120_000, state)
                 (renderer :> IDisposable).Dispose()
@@ -475,7 +500,7 @@ let main args =
 
 
         let machineInput =
-            if menuOpen || helpOpen then
+            if menuOpen || helpOpen || scene.IsSome then
                 InputFrame.empty
             elif demoMode then
                 // Scripted dig-swing-dump loop for demos and screenshots —
@@ -559,7 +584,10 @@ let main args =
                 | Some frames when replayIndex < frames.Count ->
                     replayIndex <- replayIndex + 1
                     frames.[replayIndex - 1]
-                | _ -> { machineInput with Sequence = inputSequence }
+                | _ ->
+                    match scene with
+                    | Some s -> { s.Drive world with Sequence = inputSequence }
+                    | None -> { machineInput with Sequence = inputSequence }
 
             match recordWriter with
             | Some writer ->
@@ -695,7 +723,7 @@ let main args =
 
         // HUD overlay.
         let uiScale = MathF.Max(float32 size.Y / 600.0f, 1.5f)
-        let showHud = previewDir.IsNone
+        let showHud = previewDir.IsNone && scene.IsNone
         let white = Vector4(0.95f, 0.95f, 0.92f, 0.9f)
         let orange = Vector4(0.95f, 0.55f, 0.1f, 0.95f)
         let red = Vector4(0.95f, 0.2f, 0.15f, 0.95f)
@@ -993,6 +1021,12 @@ let main args =
             statTime <- 0.0
 
         frameCount <- frameCount + 1L
+
+        match captureDir with
+        | Some directory when world.Tick >= captureFrom ->
+            IO.Directory.CreateDirectory directory |> ignore
+            screenshot gl size.X size.Y (IO.Path.Combine(directory, $"%05d{world.Tick}.bmp"))
+        | _ -> ()
 
         match previewDir with
         | Some directory ->

@@ -53,6 +53,32 @@ module Soil =
     let ploughLoose (state: SoilState) (center: Vector3) (radius: float32) (removedByMaterial: float[]) =
         Carve.looseBowl state center radius removedByMaterial
 
+    /// Lift the loose soil of one column down to `targetHeight`; bank soil is
+    /// untouched. Accumulates like `carveBowl`. Returns kg removed.
+    let takeLooseColumn (state: SoilState) (x: int) (z: int) (targetHeight: float32) (removedByMaterial: float[]) =
+        Volume.cutColumnWith state x z targetHeight removedByMaterial true
+
+    /// Height of the loose soil lying on top of a column's bank (m).
+    let looseDepth (state: SoilState) (x: int) (z: int) =
+        let config = state.Config
+        let mutable y = min (config.CellsY - 1) (int (state.Heights.[state.ColumnIndex(x, z)] / config.CellSize) + 1)
+        let mutable units = 0
+        let mutable bank = false
+
+        while y >= 0 && not bank do
+            let index = state.Index(x, y, z)
+            let occ = state.Occupancy.[index]
+
+            if occ > 0uy then
+                if state.Compaction.[index] < 128uy then
+                    units <- units + int occ
+                else
+                    bank <- true
+
+            y <- y - 1
+
+        float32 units / 255.0f * config.CellSize
+
     /// Weight of loose spoil piled on the ground within `radius` of a point,
     /// per metre of blade width (N/m) — the FEE surcharge term. Only the top
     /// cell of each column counts: a deep loose layer is not a berm.

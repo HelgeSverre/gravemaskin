@@ -284,6 +284,87 @@ module Tuning =
 
     /// A pour leaves the lip as packets of at most this mass (kg).
     let PourPieceKg = 1.5
+
+    // ---- active grains (Soil/ActiveGrains.fs) ----
+    // The loose soil around the bucket. Sizes are for Scale 1 and grow with
+    // the rig, so a bigger bucket pushes bigger clods, not more of them.
+
+    /// Live grain cap: about 20 heaped U17 buckets.
+    [<Literal>]
+    let GrainCapacity = 4096
+
+    /// Grain radius (m, × scale). ~210 of these fill a U17 bucket.
+    let GrainRadius = 0.03f
+
+    /// Solid share of a loose heap: turns a grain's sphere into the bulk soil
+    /// it stands for. (L: random loose packing of spheres is 0.55–0.64.)
+    let GrainPacking = 0.6f
+
+    /// Substeps per tick; each is one soft solve plus one relaxation sweep.
+    let GrainSubsteps = 3
+    /// Soft contact stiffness (Hz) and damping ratio. The stiffness must stay
+    /// at or below a quarter of the substep rate (45 Hz here).
+    let GrainContactHertz = 40.0f
+    let GrainContactDamping = 8.0f
+
+    /// Contact candidates stored per grain, and how much further than
+    /// touching (in radii) they are collected.
+    let GrainContactsPerGrain = 12
+    let GrainContactMargin = 0.35f
+
+    /// Fastest that overlapping grains ease apart (m/s).
+    let GrainSeparationSpeed = 1.0f
+    let GrainMaxSpeed = 8.0f
+
+    /// Grain–grain friction as a share of tan φ. Grains can't rotate, which
+    /// already makes a heap stronger than its contacts; this share is fitted
+    /// so poured heaps stand near `Settle.reposeSlope`. (G — see
+    /// ActiveGrainTests.)
+    let GrainFrictionShare = 0.3f
+
+    /// Share of a soil's bank cohesion that survives being dug up, and how
+    /// far (in contact distances) grains still hold on to each other. (G)
+    let GrainCohesionShare = 0.05f
+    let GrainCohesionGap = 0.12f
+
+    /// Grain–steel friction as a share of internal friction: the same
+    /// two-thirds rule the cutting model uses.
+    let GrainSteelFriction = ToolSoilFrictionRatio
+
+    /// At rest: slower than this (m/s) for this many ticks.
+    let GrainRestSpeed = 0.05f
+    let GrainRestTicks = 20
+
+    /// Loose soil within this distance of the shell breaks into grains, and
+    /// grains further than `GrainKeepRadius` from the bucket may settle
+    /// (m, × scale). The gap between the two is the anti-flicker hysteresis.
+    let GrainActivationMargin = 0.2f
+    let GrainKeepRadius = 1.05f
+
+    /// Extra reach the way the bucket travels: seconds of travel, capped (m,
+    /// × scale). A pushed pile fails along a wedge about twice as long as it
+    /// is high; soil in that wedge has to be free to move, or the grains are
+    /// crushed against rigid terrain.
+    let GrainLeadSeconds = 1.0f
+    let GrainLeadMax = 0.4f
+
+    /// Thinnest slice of loose soil worth lifting (m, × scale): thinner is
+    /// left as grading behind the bucket.
+    let GrainMinSlice = 0.025f
+
+    /// Ticks between activation passes and between settling passes. Both edit
+    /// terrain, and every edited tile costs a collision-mesh rebuild.
+    let GrainActivationInterval = 3
+    let GrainSettleInterval = 8
+
+    /// Mass the bucket yields with against grains (kg, × scale³): roughly what
+    /// the arm of a U17 weighs at the bucket. See `GrainTool.YieldMass`. (E)
+    let GrainYieldMass = 80.0f
+    /// Low-pass on the grains' push on the bucket (per-tick lerp).
+    let GrainForceSmoothing = 0.5f
+
+    /// Bucket motion below this (m/s) counts as parked.
+    let GrainParkedSpeed = 0.03f
     /// Minimum edge speed (m/s) that counts as cutting.
     let CutMinSpeed = 0.12f
 

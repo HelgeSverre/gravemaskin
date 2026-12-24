@@ -277,6 +277,48 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
                 Tuning.FeeRakeMaxDeg * MathF.PI / 180.0f
             )
 
+    /// Describe the bucket shell to the grain solver: the same five plates the
+    /// rigid-body compound collides with, in the shell's own (tilted) frame.
+    /// Call once per rig; `MoveTool` then follows the pose.
+    member this.FillTool(tool: GrainTool) =
+        let thickness = bucketSize.Y * 0.15f
+        let size = bucketSize
+        // BuildDynamicCompound recenters its children on the mass center;
+        // weights as in Bepu.addDynamicOpenBucket.
+        let bottom = Vector3(0.0f, -(size.Y - thickness) * 0.5f, 0.0f)
+        let back = Vector3((size.X - thickness) * 0.5f, 0.0f, 0.0f)
+        let top = Vector3(size.X * 0.15f, (size.Y - thickness) * 0.5f, 0.0f)
+        let side = Vector3(0.0f, 0.0f, (size.Z - thickness) * 0.5f)
+        let center = bottom * 0.32f + back * 0.24f + top * 0.2f
+
+        let plate (index: int) (offset: Vector3) (extent: Vector3) =
+            tool.Centers.[index] <- offset - center
+            tool.Halves.[index] <- extent * 0.5f
+
+        plate 0 bottom (Vector3(size.X, thickness, size.Z))
+        plate 1 back (Vector3(thickness, size.Y, size.Z))
+        plate 2 top (Vector3(size.X * 0.7f, thickness, size.Z))
+        plate 3 -side (Vector3(size.X, size.Y, thickness))
+        plate 4 side (Vector3(size.X, size.Y, thickness))
+        tool.PlateCount <- 5
+        tool.YieldMass <- Tuning.GrainYieldMass * scale * scale * scale
+        tool.Reach <- size.Length() * 0.5f + center.Length()
+        tool.BowlCenter <- -center
+        tool.BowlHalf <- size * 0.5f - Vector3(0.0f, thickness, thickness)
+        this.MoveTool tool
+        tool.StartPosition <- tool.EndPosition
+        tool.StartOrientation <- tool.EndOrientation
+
+    /// Advance the tool to the bucket's current pose.
+    member _.MoveTool(tool: GrainTool) =
+        let pose = simulation.Bodies.[bucket].Pose
+        tool.StartPosition <- tool.EndPosition
+        tool.StartOrientation <- tool.EndOrientation
+        tool.EndPosition <- pose.Position
+
+        tool.EndOrientation <-
+            Quaternion.Normalize(pose.Orientation * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, Tuning.BucketTilt))
+
     /// Outward normal of the bucket's open face (local −X, tilted with the
     /// shell). Soil only shears over the lip INTO the bowl when this leads
     /// the edge's motion.

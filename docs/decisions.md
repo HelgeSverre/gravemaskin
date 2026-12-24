@@ -314,3 +314,46 @@ gamepad when it has a mapping.
 
 Still unverified: the Y-axis polarity on real hardware. The raw overlay makes
 that a five-second observation; see docs/controls-gamepad.md §6.
+
+## 2026-12-24 — Loose soil at the bucket is colliding grains (issue #1)
+
+The packet model could not push: `ploughLoose` lifted whatever the shell
+overlapped and threw it ahead. Loose soil near the bucket is now a capped pool
+of colliding grains (`Soil/ActiveGrains.fs`, `World.GrainsEnabled`; on in the
+game, off by default for headless worlds, `--packets` in the shell to compare).
+
+- **Cycle.** Loose columns around the shell (and ahead of its travel) drop and
+  become grains in the space they left → grains collide with each other, the
+  ground and the five shell plates → grains at rest away from the bucket land
+  through `ClumpPool.Land`, and `Settle` finishes the slope. Bank soil is still
+  cut only by `Fee`; what the bowl can't capture breaks out as grains.
+- **Bowl and pour.** Grains lying in the bowl become the payload scalar, and a
+  pour leaves as grains.
+- **Not position-based dynamics.** The issue proposed PBD. It was built and
+  measured first: friction there is limited by each iteration's own overlap, so
+  1600-grain heaps oozed to a slope of ~0.1, and more iterations only bought
+  cost. The solver is velocity-level with soft contacts and stored impulses
+  (3 substeps, one solve and one relaxation sweep each).
+- **No rotation.** Rolling is locked outright, which is what keeps this from
+  being the marbles of 2026-08-29. A locked grain is stronger than its contact,
+  so grain friction is 0.30·tan φ, fitted to `Settle.reposeSlope`. Poured heaps:
+  sand 0.83 (target 0.81), topsoil 0.98 (0.94), gravel 0.94 (0.97), clay 0.64
+  (0.62).
+- **The bucket yields inside the grain solve** (`GrainTool.YieldMass`). With an
+  immovable tool and the reaction applied a tick later, a jammed pile shook the
+  arm at ±1 m/s and reached 7 kN. With it: 2.4–3.1 kN peak, still capped by
+  `AvailableForceAt`.
+- **Surcharge** needs no special case: `surchargeAhead` reads terrain, and soil
+  held as grains is not terrain.
+- **Sleep.** Parking is judged from pose change, because a held arm reports
+  ~0.06 m/s of servo hum. A sleeping pool costs nothing and lets go of the arm
+  gradually, so the machine can sleep too.
+
+Measured on a 2-vCPU 2.1 GHz cloud Xeon, which runs `perf.tick-budget` at
+0.85 ms against 0.55 ms on the reference machine: 2000 grains ≈ 1.9–2.7 ms
+median for the solver alone; the topsoil push scenario 2.15 ms per tick against
+0.94 ms with packets. Mass error ~1e-8, the same as packets. 0 B per tick.
+
+Known limits: grains ignore the tracks, blade and arm; a pool near its 4096 cap
+falls back to packets; the seam between two collision tiles can catch a chassis
+edge (seen before this change too — scenes and tests stay inside one tile).
