@@ -93,15 +93,23 @@ type PadSession() =
           LeftStickClick = PadSession.Pressed(pad, ButtonName.LeftStick)
           RightStickClick = PadSession.Pressed(pad, ButtonName.RightStick) }
 
-    /// Read the first connected pad for this frame. Hot-plug is left to the
-    /// backend: the list is re-read every frame, so a pad that appears later is
-    /// picked up without a restart (and `docs/controls-gamepad.md` explains
-    /// what to do if it shows up as an unmapped joystick instead).
+    /// Read the first connected pad for this frame. Silk.NET's `IInputContext.Gamepads`
+    /// always has `Count = 16` (the fixed GLFW slot array — `IsConnectedWrapper`
+    /// only filters `GetEnumerator`, not `Count` or `Item`), so we must scan for
+    /// `pad.IsConnected` rather than checking `gamepads.Count > 0`.
     member this.Poll(gamepads: IReadOnlyList<IGamepad>) : PadEvents =
-        if gamepads.Count > 0 then
-            let pad = gamepads.[0]
-            name <- pad.Name
-            state <- PadSession.Read pad
+        let mutable active: IGamepad = null
+        let mutable i = 0
+
+        while isNull active && i < gamepads.Count do
+            let candidate = gamepads.[i]
+            if candidate.IsConnected then
+                active <- candidate
+            i <- i + 1
+
+        if not (isNull active) then
+            name <- active.Name
+            state <- PadSession.Read active
             actions <- PadMapping.actions state
             connected <- true
         else

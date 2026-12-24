@@ -6,6 +6,7 @@
     <Compile Include="Tuning.fs" />
     <Compile Include="PadMapping.fs" />
     <Compile Include="ProcGen/AudioSynth.fs" />
+    <Compile Include="ProcGen/BaggerSynth.fs" />
     <Compile Include="Bepu.fs" />
     <Compile Include="Soil/Volume.fs" />
     <Compile Include="Soil/Terrain.fs" />
@@ -22,6 +23,7 @@
     <Compile Include="Excavator/Telemetry.fs" />
     <Compile Include="Physics.fs" />
     <Compile Include="Excavator/Machine.fs" />
+    <Compile Include="VoxelBody.fs" />
     <Compile Include="Sim.fs" />
   </ItemGroup>
   <ItemGroup>

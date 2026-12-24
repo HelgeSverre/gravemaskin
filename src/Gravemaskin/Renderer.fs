@@ -3,6 +3,7 @@ namespace Gravemaskin.Shell
 #nowarn "9"
 
 open System
+open System.Collections.Generic
 open System.Numerics
 open Silk.NET.OpenGL
 open Gravemaskin
@@ -972,17 +973,32 @@ void main()
                     emit 1 (beamMatrix a barrelEnd (0.085f * scaleFactor)) (Vector3(0.16f, 0.16f, 0.18f))
                     emit 1 (beamMatrix barrelEnd b (0.045f * scaleFactor)) (Vector3(0.75f, 0.76f, 0.78f))
 
-    /// The job site and its surroundings: spruce, the site cabin, the
-    /// staked-and-taped foundation pit, traffic cones. Same `emit` contract
+    /// The job site and its surroundings: spruce (including uprooted/fallen),
+    /// modular destructible cabin, breakable pit stakes + snapping tape,
+    /// knockable traffic cones, barrels, and crates. Same `emit` contract
     /// as the machine, so everything here also casts shadows.
-    let emitSceneryMeshes (current: RenderSnapshot) (emit: int -> Matrix4x4 -> Vector3 -> unit) =
-        let box (center: Vector3) (size: Vector3) (color: Vector3) =
-            emit 0 (Matrix4x4.CreateScale size * Matrix4x4.CreateTranslation center) color
-
-        // Spruce: a trunk and three stacked tiers, sized by tree height,
-        // each tree its own shade of green.
+    let emitSceneryMeshes
+        (previous: RenderSnapshot)
+        (current: RenderSnapshot)
+        (alpha: float32)
+        (emit: int -> Matrix4x4 -> Vector3 -> unit)
+        =
+        // Spruce: a trunk and three stacked tiers, transformed by the tree's
+        // orientation so uprooted trees fall over naturally.
         for i in 0 .. current.TreeCount - 1 do
-            let root = current.TreePositions.[i]
+            let root =
+                if i < previous.TreeCount then
+                    Vector3.Lerp(previous.TreePositions.[i], current.TreePositions.[i], alpha)
+                else
+                    current.TreePositions.[i]
+
+            let orient =
+                if i < previous.TreeCount then
+                    Quaternion.Slerp(previous.TreeOrientations.[i], current.TreeOrientations.[i], alpha)
+                else
+                    current.TreeOrientations.[i]
+
+            let treeXform = Matrix4x4.CreateFromQuaternion orient * Matrix4x4.CreateTranslation root
             let height = current.TreeHeights.[i]
             let shade = 0.8f + hash01 (i * 17 + 3) * 0.45f
             let needles = Vector3(0.09f, 0.22f + hash01 (i * 17 + 5) * 0.06f, 0.11f) * shade
@@ -991,7 +1007,8 @@ void main()
                 1
                 (Matrix4x4.CreateScale(height * 0.4f, height * 0.07f, height * 0.07f)
                  * Matrix4x4.CreateRotationZ(MathF.PI / 2.0f)
-                 * Matrix4x4.CreateTranslation(root + Vector3(0.0f, height * 0.15f, 0.0f)))
+                 * Matrix4x4.CreateTranslation(Vector3(0.0f, height * 0.15f, 0.0f))
+                 * treeXform)
                 (Vector3(0.24f, 0.17f, 0.11f))
 
             for (baseAt, tall, radius, tint) in
@@ -1000,75 +1017,287 @@ void main()
                     2
                     (Matrix4x4.CreateScale(height * radius * 2.0f, height * tall, height * radius * 2.0f)
                      * Matrix4x4.CreateRotationY(hash01 (i * 17 + 7) * 6.28f)
-                     * Matrix4x4.CreateTranslation(root + Vector3(0.0f, height * (baseAt + tall * 0.5f), 0.0f)))
+                     * Matrix4x4.CreateTranslation(Vector3(0.0f, height * (baseAt + tall * 0.5f), 0.0f))
+                     * treeXform)
                     (needles * tint)
 
-        match state.Site with
-        | ValueSome site ->
-            // Site cabin: a container office with a door, a window, skids.
-            let cabin = Vector3(site.CabinX, site.PadHeight, site.CabinZ)
-            let paint = Vector3(0.16f, 0.32f, 0.44f)
-            box (cabin + Vector3(0.0f, 1.3f, 0.0f)) (Vector3(5.0f, 2.3f, 2.4f)) paint
-            box (cabin + Vector3(0.0f, 2.5f, 0.0f)) (Vector3(5.1f, 0.1f, 2.5f)) (Vector3(0.82f, 0.83f, 0.84f))
-            box (cabin + Vector3(0.0f, 0.1f, 0.0f)) (Vector3(4.8f, 0.2f, 2.2f)) (Vector3(0.12f, 0.12f, 0.13f))
-            box (cabin + Vector3(1.3f, 1.2f, 1.21f)) (Vector3(0.9f, 1.9f, 0.04f)) (paint * 0.7f)
-            box (cabin + Vector3(-0.9f, 1.6f, 1.21f)) (Vector3(1.3f, 0.8f, 0.04f)) (Vector3(0.1f, 0.14f, 0.18f))
+        // Physical / voxel-destructible props.
+        let mutable firstStake = -1
+        let mutable prevStake = -1
+        let mutable prevStakePos = Vector3.Zero
+        let mutable prevStakeAnchored = false
+        let mutable firstStakePos = Vector3.Zero
+        let mutable firstStakeAnchored = false
+        let mutable stakeSegCount = 0
+        let mutable stakePostCount = 0
 
-            for rib in -5 .. 5 do
-                box
-                    (cabin + Vector3(float32 rib * 0.45f, 1.3f, -1.21f))
-                    (Vector3(0.12f, 2.2f, 0.04f))
-                    (paint * 0.85f)
+        for i in 0 .. current.PropCount - 1 do
+            let pos =
+                if i < previous.PropCount then
+                    Vector3.Lerp(previous.PropPositions.[i], current.PropPositions.[i], alpha)
+                else
+                    current.PropPositions.[i]
 
-            // Foundation pit: corner and mid stakes joined by tape. Stakes
-            // stand on whatever ground is left under them.
-            let stakeAt (x: float32) (z: float32) =
-                Vector3(x, Soil.surfaceHeight state x z, z)
+            let orient =
+                if i < previous.PropCount then
+                    Quaternion.Slerp(previous.PropOrientations.[i], current.PropOrientations.[i], alpha)
+                else
+                    current.PropOrientations.[i]
 
-            let midX = (site.PitMinX + site.PitMaxX) * 0.5f
-            let midZ = (site.PitMinZ + site.PitMaxZ) * 0.5f
+            let sz = current.PropSizes.[i]
+            let col = current.PropColors.[i]
+            let xform = Matrix4x4.CreateFromQuaternion orient * Matrix4x4.CreateTranslation pos
+            let kind: PropKind = enum (int current.PropKinds.[i])
 
-            let stakes =
-                [| stakeAt site.PitMinX site.PitMinZ
-                   stakeAt midX site.PitMinZ
-                   stakeAt site.PitMaxX site.PitMinZ
-                   stakeAt site.PitMaxX midZ
-                   stakeAt site.PitMaxX site.PitMaxZ
-                   stakeAt midX site.PitMaxZ
-                   stakeAt site.PitMinX site.PitMaxZ
-                   stakeAt site.PitMinX midZ |]
+            match kind with
+            | PropKind.CabinFloor
+            | PropKind.CabinRoof
+            | PropKind.CabinWall
+            | PropKind.Glass
+            | PropKind.Masonry
+            | PropKind.Crate ->
+                emit 0 (Matrix4x4.CreateScale sz * xform) col
+            | PropKind.Stake ->
+                emit 0 (Matrix4x4.CreateScale sz * xform) col
+                // Every 3rd segment (index 2, 5, 8...) is the orange top cap
+                // where the perimeter warning tape attaches.
+                if stakeSegCount % 3 = 2 then
+                    let anchored = current.PropAnchored.[i]
+                    let tapeAnchor = pos
 
-            for i in 0 .. stakes.Length - 1 do
-                let foot = stakes.[i]
-                box (foot + Vector3(0.0f, 0.4f, 0.0f)) (Vector3(0.06f, 0.9f, 0.06f)) (Vector3(0.78f, 0.66f, 0.45f))
-                box (foot + Vector3(0.0f, 0.82f, 0.0f)) (Vector3(0.075f, 0.12f, 0.075f)) (Vector3(0.95f, 0.35f, 0.05f))
-                let next = stakes.[(i + 1) % stakes.Length]
+                    if firstStake < 0 then
+                        firstStake <- i
+                        firstStakePos <- tapeAnchor
+                        firstStakeAnchored <- anchored
+                    elif prevStake >= 0 && prevStakeAnchored && anchored then
+                        emit
+                            0
+                            (beamMatrix prevStakePos tapeAnchor 0.025f)
+                            (if stakePostCount % 2 = 0 then Vector3(0.95f, 0.35f, 0.05f) else Vector3(0.92f, 0.9f, 0.85f))
 
+                    prevStake <- i
+                    prevStakePos <- tapeAnchor
+                    prevStakeAnchored <- anchored
+                    stakePostCount <- stakePostCount + 1
+
+                stakeSegCount <- stakeSegCount + 1
+            | PropKind.Cone ->
                 emit
                     0
-                    (beamMatrix (foot + Vector3(0.0f, 0.7f, 0.0f)) (next + Vector3(0.0f, 0.7f, 0.0f)) 0.025f)
-                    (if i % 2 = 0 then Vector3(0.95f, 0.35f, 0.05f) else Vector3(0.92f, 0.9f, 0.85f))
-
-            // Traffic cones marking the way from the yard to the pit.
-            for (dx, dz) in [| 6.6f, -3.4f; 6.6f, 1.4f; 5.4f, -3.4f; 5.4f, 1.4f |] do
-                let x = site.YardX + dx
-                let z = site.YardZ + dz
-                let foot = Vector3(x, Soil.surfaceHeight state x z, z)
-                box (foot + Vector3(0.0f, 0.02f, 0.0f)) (Vector3(0.34f, 0.04f, 0.34f)) (Vector3(0.1f, 0.1f, 0.1f))
+                    (Matrix4x4.CreateScale(0.34f, 0.04f, 0.34f)
+                     * Matrix4x4.CreateTranslation(Vector3(0.0f, -0.25f, 0.0f))
+                     * xform)
+                    (Vector3(0.1f, 0.1f, 0.1f))
 
                 emit
                     2
-                    (Matrix4x4.CreateScale(0.24f, 0.5f, 0.24f)
-                     * Matrix4x4.CreateTranslation(foot + Vector3(0.0f, 0.29f, 0.0f)))
+                    (Matrix4x4.CreateScale(0.24f, 0.50f, 0.24f)
+                     * Matrix4x4.CreateTranslation(Vector3(0.0f, 0.02f, 0.0f))
+                     * xform)
                     (Vector3(0.95f, 0.33f, 0.04f))
 
                 emit
                     1
                     (Matrix4x4.CreateScale(0.07f, 0.15f, 0.15f)
                      * Matrix4x4.CreateRotationZ(MathF.PI / 2.0f)
-                     * Matrix4x4.CreateTranslation(foot + Vector3(0.0f, 0.3f, 0.0f)))
+                     * Matrix4x4.CreateTranslation(Vector3(0.0f, 0.03f, 0.0f))
+                     * xform)
                     (Vector3(0.93f, 0.92f, 0.9f))
-        | ValueNone -> ()
+            | PropKind.Barrel ->
+                emit
+                    1
+                    (Matrix4x4.CreateScale(sz.Y, sz.X, sz.Z)
+                     * Matrix4x4.CreateRotationZ(MathF.PI / 2.0f)
+                     * xform)
+                    col
+
+                emit
+                    1
+                    (Matrix4x4.CreateScale(0.05f, sz.X * 1.04f, sz.Z * 1.04f)
+                     * Matrix4x4.CreateRotationZ(MathF.PI / 2.0f)
+                     * Matrix4x4.CreateTranslation(Vector3(0.0f, sz.Y * 0.22f, 0.0f))
+                     * xform)
+                    (Vector3(0.82f, 0.82f, 0.80f))
+            | _ -> ()
+
+        // Close the foundation-pit tape loop if first and last top caps are anchored.
+        if firstStake >= 0 && prevStake > firstStake && firstStakeAnchored && prevStakeAnchored then
+            emit 0 (beamMatrix prevStakePos firstStakePos 0.025f) (Vector3(0.92f, 0.9f, 0.85f))
+
+    // Teardown-style VoxelBody GPU mesh cache: rebuilt only when body.Version changes.
+    let voxelMeshes = Dictionary<int, struct (uint32 * uint32 * uint32 * int * int)>()
+    let voxelVertScratch = ResizeArray<float32>(16384)
+    let voxelIdxScratch = ResizeArray<uint32>(8192)
+    let voxelSeenIds = HashSet<int>()
+    let voxelDeadIds = ResizeArray<int>(32)
+
+    /// Build a face-culled mesh with baked per-vertex voxel AO (Teardown look)
+    /// matching partProgram's layout: pos3 + normal3 + color3 (36 B stride).
+    let rebuildVoxelMesh (body: VoxelBody) =
+        voxelVertScratch.Clear()
+        voxelIdxScratch.Clear()
+        let vs = body.VoxelSize
+        let com = body.ComLocal
+        let nx, ny, nz = body.Nx, body.Ny, body.Nz
+        let inline isSolid x y z = body.Get(x, y, z) <> VoxelMat.Empty
+
+        let inline vertexAo (s1: bool) (s2: bool) (c: bool) =
+            let occ =
+                if s1 && s2 then 3
+                else (if s1 then 1 else 0) + (if s2 then 1 else 0) + (if c then 1 else 0)
+            1.0f - float32 occ * 0.14f
+
+        let pushFace
+            (x: int)
+            (y: int)
+            (z: int)
+            (n: Vector3)
+            (u: Vector3)
+            (v: Vector3)
+            (nxOff: int, nyOff: int, nzOff: int)
+            (ux: int, uy: int, uz: int)
+            (vx: int, vy: int, vz: int)
+            (baseColor: Vector3)
+            =
+            let center =
+                Vector3((float32 x + 0.5f) * vs, (float32 y + 0.5f) * vs, (float32 z + 0.5f) * vs)
+                - com
+                + n * (vs * 0.5f)
+
+            let baseVert = uint32 (voxelVertScratch.Count / 9)
+            let half = vs * 0.5f
+
+            let corners = [| -1, -1; 1, -1; 1, 1; -1, 1 |]
+
+            for (su, sv) in corners do
+                let p = center + u * (float32 su * half) + v * (float32 sv * half)
+                let s1 = isSolid (x + nxOff + su * ux) (y + nyOff + su * uy) (z + nzOff + su * uz)
+                let s2 = isSolid (x + nxOff + sv * vx) (y + nyOff + sv * vy) (z + nzOff + sv * vz)
+                let cr = isSolid (x + nxOff + su * ux + sv * vx) (y + nyOff + su * uy + sv * vy) (z + nzOff + su * uz + sv * vz)
+                let c = baseColor * vertexAo s1 s2 cr
+                voxelVertScratch.Add p.X
+                voxelVertScratch.Add p.Y
+                voxelVertScratch.Add p.Z
+                voxelVertScratch.Add n.X
+                voxelVertScratch.Add n.Y
+                voxelVertScratch.Add n.Z
+                voxelVertScratch.Add c.X
+                voxelVertScratch.Add c.Y
+                voxelVertScratch.Add c.Z
+
+            voxelIdxScratch.Add baseVert
+            voxelIdxScratch.Add(baseVert + 1u)
+            voxelIdxScratch.Add(baseVert + 2u)
+            voxelIdxScratch.Add baseVert
+            voxelIdxScratch.Add(baseVert + 2u)
+            voxelIdxScratch.Add(baseVert + 3u)
+
+        for y in 0 .. ny - 1 do
+            for z in 0 .. nz - 1 do
+                for x in 0 .. nx - 1 do
+                    let mat = body.Get(x, y, z)
+
+                    if mat <> VoxelMat.Empty then
+                        let h = hash01 (x * 73856093 ^^^ y * 19349663 ^^^ z * 83492791 ^^^ body.StructureTag * 97)
+                        let tint =
+                            if mat = VoxelMat.Brick then
+                                let mortar = if (x + (y % 2)) % 2 = 0 then 0.92f else 1.04f
+                                mortar * (0.90f + h * 0.18f)
+                            else
+                                0.92f + h * 0.14f
+
+                        let col = VoxelMat.baseColor mat * tint
+
+                        if not (isSolid (x + 1) y z) then
+                            pushFace x y z Vector3.UnitX -Vector3.UnitZ Vector3.UnitY (1, 0, 0) (0, 0, -1) (0, 1, 0) col
+                        if not (isSolid (x - 1) y z) then
+                            pushFace x y z -Vector3.UnitX Vector3.UnitZ Vector3.UnitY (-1, 0, 0) (0, 0, 1) (0, 1, 0) col
+                        if not (isSolid x (y + 1) z) then
+                            pushFace x y z Vector3.UnitY Vector3.UnitX -Vector3.UnitZ (0, 1, 0) (1, 0, 0) (0, 0, -1) col
+                        if not (isSolid x (y - 1) z) then
+                            pushFace x y z -Vector3.UnitY Vector3.UnitX Vector3.UnitZ (0, -1, 0) (1, 0, 0) (0, 0, 1) col
+                        if not (isSolid x y (z + 1)) then
+                            pushFace x y z Vector3.UnitZ Vector3.UnitX Vector3.UnitY (0, 0, 1) (1, 0, 0) (0, 1, 0) col
+                        if not (isSolid x y (z - 1)) then
+                            pushFace x y z -Vector3.UnitZ -Vector3.UnitX Vector3.UnitY (0, 0, -1) (-1, 0, 0) (0, 1, 0) col
+
+        let vao, vbo, ibo =
+            match voxelMeshes.TryGetValue body.Id with
+            | true, struct (v, b, ib, _, _) -> v, b, ib
+            | false, _ ->
+                let v = gl.GenVertexArray()
+                let b = gl.GenBuffer()
+                let ib = gl.GenBuffer()
+                gl.BindVertexArray v
+                gl.BindBuffer(BufferTargetARB.ArrayBuffer, b)
+                gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, ib)
+                gl.EnableVertexAttribArray 0u
+                gl.VertexAttribPointer(0u, 3, VertexAttribPointerType.Float, false, 36u, IntPtr.Zero.ToPointer())
+                gl.EnableVertexAttribArray 1u
+                gl.VertexAttribPointer(1u, 3, VertexAttribPointerType.Float, false, 36u, IntPtr(12).ToPointer())
+                gl.EnableVertexAttribArray 2u
+                gl.VertexAttribPointer(2u, 3, VertexAttribPointerType.Float, false, 36u, IntPtr(24).ToPointer())
+                v, b, ib
+
+        let verts = voxelVertScratch.ToArray()
+        let idxs = voxelIdxScratch.ToArray()
+        gl.BindVertexArray vao
+        gl.BindBuffer(BufferTargetARB.ArrayBuffer, vbo)
+        GlUtil.upload gl BufferTargetARB.ArrayBuffer verts verts.Length BufferUsageARB.DynamicDraw
+        gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, ibo)
+        GlUtil.upload gl BufferTargetARB.ElementArrayBuffer idxs idxs.Length BufferUsageARB.DynamicDraw
+        voxelMeshes.[body.Id] <- struct (vao, vbo, ibo, idxs.Length, body.Version)
+
+    let syncVoxelMeshes (voxelBodies: IReadOnlyList<VoxelBody>) =
+        voxelSeenIds.Clear()
+
+        for i in 0 .. voxelBodies.Count - 1 do
+            let body = voxelBodies.[i]
+            voxelSeenIds.Add body.Id |> ignore
+
+            match voxelMeshes.TryGetValue body.Id with
+            | true, struct (_, _, _, _, ver) when ver = body.Version -> ()
+            | _ -> rebuildVoxelMesh body
+
+        voxelDeadIds.Clear()
+
+        for kv in voxelMeshes do
+            if not (voxelSeenIds.Contains kv.Key) then
+                voxelDeadIds.Add kv.Key
+
+        for id in voxelDeadIds do
+            let struct (vao, vbo, ibo, _, _) = voxelMeshes.[id]
+            gl.DeleteVertexArray vao
+            gl.DeleteBuffer vbo
+            gl.DeleteBuffer ibo
+            voxelMeshes.Remove id |> ignore
+
+    let emitVoxelBodies
+        (previous: RenderSnapshot)
+        (current: RenderSnapshot)
+        (alpha: float32)
+        (draw: uint32 -> int -> Matrix4x4 -> unit)
+        =
+        for i in 0 .. current.VoxelBodyCount - 1 do
+            let id = current.VoxelBodyIds.[i]
+
+            match voxelMeshes.TryGetValue id with
+            | true, struct (vao, _, _, indexCount, _) when indexCount > 0 ->
+                let mutable pos = current.VoxelBodyPositions.[i]
+                let mutable orient = current.VoxelBodyOrientations.[i]
+                let mutable j = 0
+
+                while j < previous.VoxelBodyCount do
+                    if previous.VoxelBodyIds.[j] = id then
+                        pos <- Vector3.Lerp(previous.VoxelBodyPositions.[j], pos, alpha)
+                        orient <- Quaternion.Slerp(previous.VoxelBodyOrientations.[j], orient, alpha)
+                        j <- previous.VoxelBodyCount
+                    else
+                        j <- j + 1
+
+                let model = Matrix4x4.CreateFromQuaternion orient * Matrix4x4.CreateTranslation pos
+                draw vao indexCount model
+            | _ -> ()
 
     /// Rebuild up to `budget` dirty tiles (render meshes only).
     member _.RebuildDirtyTiles(budget: int) =
@@ -1083,7 +1312,7 @@ void main()
 
             tile <- tile + 1
 
-    /// Draw the frame: terrain + clumps interpolated between two snapshots.
+    /// Draw the frame: terrain + clumps + Teardown-style voxel bodies interpolated between two snapshots.
     member _.Draw
         (
             viewProjection: Matrix4x4,
@@ -1092,9 +1321,11 @@ void main()
             current: RenderSnapshot,
             alpha: float32,
             grains: GrainPool,
+            voxelBodies: IReadOnlyList<VoxelBody>,
             brush: Vector3 voption,
             brushRadius: float32
         ) =
+        syncVoxelMeshes voxelBodies
         let sun = Vector3.Normalize(Vector3(0.4f, 0.8f, 0.3f))
 
         // ---- sun shadow pass: ortho frustum centered on the machine ----
@@ -1148,9 +1379,15 @@ void main()
             )
 
         emitMachineMeshes previous current alpha drawDepth
-        emitSceneryMeshes current drawDepth
+        emitSceneryMeshes previous current alpha drawDepth
 
         emitMachineParts previous current alpha (fun (struct (vao, _, _, indexCount)) model ->
+            gl.BindVertexArray vao
+            let mutable mvp = model * lightViewProjection
+            gl.UniformMatrix4(depthMvpLocation, 1u, false, &mvp.M11)
+            gl.DrawElements(PrimitiveType.Triangles, uint32 indexCount, DrawElementsType.UnsignedInt, IntPtr.Zero.ToPointer()))
+
+        emitVoxelBodies previous current alpha (fun vao indexCount model ->
             gl.BindVertexArray vao
             let mutable mvp = model * lightViewProjection
             gl.UniformMatrix4(depthMvpLocation, 1u, false, &mvp.M11)
@@ -1210,12 +1447,55 @@ void main()
             )
 
         emitMachineMeshes previous current alpha drawLit
-        emitSceneryMeshes current drawLit
+        emitSceneryMeshes previous current alpha drawLit
+
+        // Flying voxel debris chips carved off structures.
+        for i in 0 .. current.ChipCount - 1 do
+            let sz = current.ChipSizes.[i]
+            drawLit 0 (Matrix4x4.CreateScale sz * Matrix4x4.CreateTranslation current.ChipPositions.[i]) current.ChipColors.[i]
+
+        // Warning tape connecting anchored pit-stake voxel bodies (tags 10..17).
+        let mutable firstTape = Vector3.Zero
+        let mutable firstOk = false
+        let mutable prevTape = Vector3.Zero
+        let mutable prevOk = false
+
+        for tag in 10..17 do
+            let mutable found = false
+            let mutable topPos = Vector3.Zero
+
+            for i in 0 .. voxelBodies.Count - 1 do
+                let b = voxelBodies.[i]
+
+                if not found && b.StructureTag = tag && b.IsAnchored && b.SolidCount >= 6 then
+                    for si in 0 .. current.VoxelBodyCount - 1 do
+                        if current.VoxelBodyIds.[si] = b.Id then
+                            topPos <- current.VoxelBodyPositions.[si] + Vector3(0.0f, 0.32f, 0.0f)
+                            found <- true
+
+            if found then
+                if not firstOk then
+                    firstOk <- true
+                    firstTape <- topPos
+                elif prevOk then
+                    drawLit 0 (beamMatrix prevTape topPos 0.025f) (if tag % 2 = 0 then Vector3(0.95f, 0.35f, 0.05f) else Vector3(0.92f, 0.9f, 0.85f))
+
+            prevOk <- found
+            prevTape <- topPos
+
+        if firstOk && prevOk then
+            drawLit 0 (beamMatrix prevTape firstTape 0.025f) (Vector3(0.92f, 0.9f, 0.85f))
 
         bindShadedProgram partProgram
         let partModelLocation = gl.GetUniformLocation(partProgram, "model")
 
         emitMachineParts previous current alpha (fun (struct (vao, _, _, indexCount)) model ->
+            gl.BindVertexArray vao
+            let mutable m = model
+            gl.UniformMatrix4(partModelLocation, 1u, false, &m.M11)
+            gl.DrawElements(PrimitiveType.Triangles, uint32 indexCount, DrawElementsType.UnsignedInt, IntPtr.Zero.ToPointer()))
+
+        emitVoxelBodies previous current alpha (fun vao indexCount model ->
             gl.BindVertexArray vao
             let mutable m = model
             gl.UniformMatrix4(partModelLocation, 1u, false, &m.M11)
@@ -1268,7 +1548,9 @@ void main()
                     (radius * (0.55f + hash01 (seed + 3) * 0.4f))
                     (baseColor * (0.88f + hash01 (seed + 4) * 0.24f))
 
-        // Payload: a mound of clods in the bowl that grows with the load.
+        // Payload: gravity-settled granular dirt inside the bucket (or in the
+        // rising buckets of the Bagger 293 wheel), with multi-size clods and
+        // speckled surface pebbles/crumbs so it reads as loose soil, not mud.
         if current.MachinePartCount > 4 && current.PayloadKg > 0.5f then
             let part = 4
             let hasPrevious = part < previous.MachinePartCount
@@ -1286,37 +1568,111 @@ void main()
                     current.MachineOrientations.[part]
 
             let scaleFactor = current.MachineScale
-            let tiltRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, bucketTilt)
             let fill = Math.Clamp(current.PayloadKg / MathF.Max(current.PayloadCapacityKg, 1.0f), 0.05f, 1.0f)
-            let heapColor = materialColor current.PayloadMaterial * 0.86f
+            let baseSoil = materialColor current.PayloadMaterial
 
-            for k in 0 .. 5 + int (fill * 20.0f) do
-                // Wide and low when nearly empty, heaped over the lip when full.
-                let localPosition =
-                    Vector3(
-                        (hash01 (k * 11 + 1) - 0.45f) * 0.36f,
-                        -0.13f + hash01 (k * 11 + 3) * 0.3f * fill,
-                        (hash01 (k * 11 + 5) - 0.5f) * 0.44f
-                    )
-                    * scaleFactor
+            let grainTint (k: int) =
+                match int current.PayloadMaterial with
+                | 3 -> // gravel: distinct light & dark pebbles
+                    let v = 0.72f + hash01 (k * 17 + 3) * 0.56f
+                    Vector3(v, v * 0.99f, v * 0.96f)
+                | 1 -> // dry sand: warm golden-tan sparkle
+                    let v = 0.92f + hash01 (k * 17 + 3) * 0.24f
+                    Vector3(v * 1.04f, v, v * 0.92f)
+                | _ -> // topsoil / clay / wet sand: loamy clods + occasional bright stone
+                    let stone = if hash01 (k * 23 + 1) > 0.86f then 1.25f else 1.0f
+                    let v = (0.86f + hash01 (k * 17 + 3) * 0.34f) * stone
+                    Vector3(v, v * 0.98f, v * 0.94f)
 
-                let world =
-                    bucketPosition
-                    + Vector3.Transform(Vector3.Transform(localPosition, tiltRotation), bucketOrientation)
+            if current.MachineName.Contains "293" then
+                // Bagger 293: distribute loaded dirt inside the rising buckets around the wheel rim.
+                let wheelR = 0.62f * scaleFactor
+                let bucketCount = 18
 
-                pushClod
-                    world.X
-                    world.Y
-                    world.Z
-                    (scaleFactor * (0.06f + hash01 (k * 11 + 7) * 0.05f))
-                    (heapColor * (0.85f + hash01 (k * 11 + 9) * 0.3f))
+                for bi in 0 .. bucketCount - 1 do
+                    let a = float32 bi / float32 bucketCount * MathF.Tau
+                    let localPos = Vector3(MathF.Cos a * wheelR, MathF.Sin a * wheelR, 0.0f)
+                    let worldPos = bucketPosition + Vector3.Transform(localPos, bucketOrientation)
+                    // Buckets on the front/lower-to-upper lifting arc carry dirt.
+                    if worldPos.Y <= bucketPosition.Y + wheelR * 0.85f then
+                        for k in 0 .. 2 + int (fill * 4.0f) do
+                            let seed = bi * 31 + k * 13
+                            let jitter =
+                                Vector3(
+                                    (hash01 seed - 0.5f) * 0.14f,
+                                    (hash01 (seed + 1) - 0.5f) * 0.10f,
+                                    (hash01 (seed + 2) - 0.5f) * 0.18f
+                                )
+                                * scaleFactor
 
-        // Rocks: same instancing, boulder grey.
+                            let wp = worldPos + Vector3.Transform(jitter, bucketOrientation)
+                            let rad = scaleFactor * (0.032f + hash01 (seed + 3) * 0.035f)
+                            pushClod wp.X wp.Y wp.Z rad (baseSoil * grainTint seed)
+            else
+                let tiltRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, bucketTilt)
+                let shellRot = Quaternion.Multiply(bucketOrientation, tiltRotation)
+                // World gravity expressed in the bucket shell's local frame so
+                // the heap shifts toward whichever side is currently lowest!
+                let localDown = Vector3.Transform(-Vector3.UnitY, Quaternion.Conjugate shellRot)
+                let slumpX = Math.Clamp(localDown.X * 0.12f, -0.11f, 0.11f)
+                let slumpY = Math.Clamp((localDown.Y + 0.7f) * 0.08f, -0.06f, 0.08f)
+
+                // 1. Compact inner granular clods (faceted by clodFragment).
+                let clodCount = 10 + int (fill * 26.0f)
+
+                for k in 0 .. clodCount - 1 do
+                    let u = hash01 (k * 11 + 1) - 0.5f
+                    let v = hash01 (k * 11 + 5) - 0.5f
+                    let dome = max 0.0f (1.0f - (u * u + v * v) * 2.2f)
+                    // Free surface tilts with gravity in the shell frame.
+                    let gravTilt = u * Math.Clamp(localDown.X * 0.14f, -0.12f, 0.12f)
+
+                    let localPosition =
+                        Vector3(
+                            -0.02f + u * 0.36f + slumpX,
+                            -0.13f + (0.04f + hash01 (k * 11 + 3) * 0.24f * fill * (0.45f + 0.55f * dome)) + slumpY + gravTilt,
+                            v * 0.48f
+                        )
+                        * scaleFactor
+
+                    let world = bucketPosition + Vector3.Transform(localPosition, shellRot)
+                    let rad = scaleFactor * (0.038f + hash01 (k * 11 + 7) * 0.042f)
+                    pushClod world.X world.Y world.Z rad (baseSoil * grainTint k)
+
+                // 2. Fine surface crumbs & pebbles resting on top of the mound.
+                let crumbCount = 16 + int (fill * 44.0f)
+
+                for k in 0 .. crumbCount - 1 do
+                    let seed = 200 + k
+                    let u = hash01 (seed * 13 + 1) - 0.5f
+                    let v = hash01 (seed * 13 + 5) - 0.5f
+                    let dome = max 0.0f (1.0f - (u * u + v * v) * 2.6f)
+                    let gravTilt = u * Math.Clamp(localDown.X * 0.16f, -0.14f, 0.14f)
+
+                    let localPosition =
+                        Vector3(
+                            -0.03f + u * 0.40f + slumpX * 1.15f,
+                            -0.11f + (0.08f + 0.22f * fill * (0.35f + 0.65f * dome)) + slumpY + gravTilt,
+                            v * 0.52f
+                        )
+                        * scaleFactor
+
+                    let world = bucketPosition + Vector3.Transform(localPosition, shellRot)
+                    let rad = scaleFactor * (0.016f + hash01 (seed * 13 + 7) * 0.022f)
+                    pushClod world.X world.Y world.Z rad (baseSoil * grainTint seed)
+
+        // Rocks: same instancing, boulder grey, interpolated between snapshots.
         for i in 0 .. current.RockCount - 1 do
+            let pos =
+                if i < previous.RockCount then
+                    Vector3.Lerp(previous.RockPositions.[i], current.RockPositions.[i], alpha)
+                else
+                    current.RockPositions.[i]
+
             let baseIndex = instances * instanceFloats
-            instanceScratch.[baseIndex] <- current.RockPositions.[i].X
-            instanceScratch.[baseIndex + 1] <- current.RockPositions.[i].Y
-            instanceScratch.[baseIndex + 2] <- current.RockPositions.[i].Z
+            instanceScratch.[baseIndex] <- pos.X
+            instanceScratch.[baseIndex + 1] <- pos.Y
+            instanceScratch.[baseIndex + 2] <- pos.Z
             instanceScratch.[baseIndex + 3] <- current.RockRadii.[i]
             // Each boulder its own granite: grey to faintly warm.
             let tone = 0.34f + hash01 (i * 13 + 1) * 0.16f
@@ -1483,6 +1839,14 @@ void main()
             for program in
                 [| terrainProgram; clodProgram; solidProgram; partProgram; grainProgram; skyProgram; depthProgram; waterProgram |] do
                 gl.DeleteProgram program
+
+            for kv in voxelMeshes do
+                let struct (vao, vbo, ibo, _, _) = kv.Value
+                gl.DeleteVertexArray vao
+                gl.DeleteBuffer vbo
+                gl.DeleteBuffer ibo
+
+            voxelMeshes.Clear()
 
             for meshes in partMeshes.Values do
                 for struct (vao, vbo, ibo, _) in meshes do

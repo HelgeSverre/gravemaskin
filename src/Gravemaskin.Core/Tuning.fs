@@ -174,7 +174,8 @@ module Tuning =
           BucketTipRadius = 0.7f
           // Published U17 bucket: 0.04 m³.
           BucketVolumeM3 = 0.04
-          DumpRatePerTick = 1.2 }
+          DumpRatePerTick = 1.2
+          IsBucketWheel = false }
 
     let cat320Rig =
         { Spec = cat320
@@ -223,7 +224,8 @@ module Tuning =
           BucketTipRadius = 1.5f
           // Published Cat 320 bucket: 1.19 m³.
           BucketVolumeM3 = 1.19
-          DumpRatePerTick = 25.0 }
+          DumpRatePerTick = 25.0
+          IsBucketWheel = false }
 
     /// Takeuchi TB216: 1,795 kg, 16.2 kN bucket breakout, 2.39 m dig depth.
     /// Bucket volume is inherited from the U17 layout (same class; no
@@ -243,8 +245,64 @@ module Tuning =
             BucketJoint = { u17BucketJoint with Bore = 0.0568f }
             Masses = 900.0f, 555.0f, 190.0f, 95.0f, 55.0f }
 
+    /// TAKRAF Bagger 293 (SRs 8000) bucket-wheel excavator.
+    /// Real-world specs: 14,200 t, 225 m long, 96 m tall, 21.6 m bucket wheel
+    /// with 18 buckets (15 m³ each), 240,000 m³/day, 12 crawlers @ 0.6 km/h.
+    /// Scaled to fit the 64×64 m sandbox (~1:15 mega-rig at Scale 3.0) while
+    /// towering over the Cat 320 and using the exact same two-stick controls:
+    /// Swing slews the boom, Boom raises/lowers the truss, Bucket spins the
+    /// 18-bucket wheel continuously, Tracks crawl the wide undercarriage.
+    let bagger293 =
+        { Name = "Bagger 293"
+          OperatingMass = 48000.0f<kg>
+          Circuits = [| 650.0f, 38.0f |]
+          BucketBreakout = 320.0f<kN>
+          ArmCrowd = 240.0f<kN>
+          SwingRpm = 6.0f
+          TravelKmhLowHigh = 1.5f, 3.0f
+          GroundPressure = 55.0f<kPa>
+          DigDepth = 5.5f<m>
+          Reach = 12.5f<m> }
+
+    let bagger293Rig =
+        { cat320Rig with
+            Spec = bagger293
+            BoomJoint =
+                { cat320Rig.BoomJoint with
+                    Bore = 0.24f
+                    Rod = 0.12f
+                    MinAngle = -0.35f
+                    MaxAngle = 0.70f
+                    QMax = 260.0f }
+            StickJoint =
+                { cat320Rig.StickJoint with
+                    Bore = 0.18f
+                    Rod = 0.09f
+                    MinAngle = -0.45f
+                    MaxAngle = 0.35f
+                    QMax = 180.0f }
+            BucketJoint =
+                { cat320Rig.BucketJoint with
+                    Bore = 0.18f
+                    Rod = 0.09f
+                    MinAngle = -100.0f
+                    MaxAngle = 100.0f
+                    QMax = 240.0f }
+            SwingTorque = 240000.0f
+            SwingMaxVel = 0.68f
+            TrackMaxForce = 260000.0f
+            TrackMaxSpeed = 1.05f
+            TrackGain = 520000.0f
+            Masses = 24000.0f, 16000.0f, 3800.0f, 1800.0f, 2400.0f
+            Scale = 3.0f
+            BucketTipRadius = 2.0f
+            BucketVolumeM3 = 4.5
+            DumpRatePerTick = 65.0
+            IsBucketWheel = true }
+
     let rigByName (name: string) =
-        if name.Contains "320" then cat320Rig
+        if name.Contains "293" || name.Contains "bagger" || name.Contains "Bagger" then bagger293Rig
+        elif name.Contains "320" then cat320Rig
         elif name.Contains "U17" || name.Contains "u17" then u17Rig
         else tb216Rig
 

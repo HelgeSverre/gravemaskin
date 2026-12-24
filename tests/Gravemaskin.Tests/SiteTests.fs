@@ -393,3 +393,75 @@ let ``the bucket shell ploughs loose spoil and leaves the bank alone`` () =
     Assert.True(removed > 5.0, $"the shell should shoulder the heap aside: {removed} kg")
     let after = Soil.surfaceHeight state 8.1f 8.1f
     Assert.InRange(after, 1.99f, 2.06f)
+
+[<Fact>]
+let ``high ground stays dry instead of wicking moisture to the surface`` () =
+    use world = TestKit.soilWorld Topsoil
+    let state = world.SoilState.Value
+    state.WaterTableHeight <- 0.5f // cells 0..1 saturated; surface is cell 7 (1.5 m above table)
+
+    for z in 0 .. state.Config.CellsZ - 1 do
+        for x in 0 .. state.Config.CellsX - 1 do
+            for y in 0..1 do
+                state.Moisture.[state.Index(x, y, z)] <- 255uy
+
+    TestKit.stepAll 600 InputFrame.empty world |> ignore
+    let surfaceIndex = state.Index(20, 7, 20)
+    Assert.Equal(0uy, state.Moisture.[surfaceIndex])
+
+[<Fact>]
+[<Trait("Category", "Integration")>]
+let ``scenery spawns seated boulders, Teardown voxel structures, and splits disconnected chunks`` () =
+    use world = Sim.createTerrainWorld 0xD16D16UL
+    world.SeedScenery()
+    Assert.True(world.VoxelBodies.Count >= 12, $"expected cabin + wall + crates + stakes: {world.VoxelBodies.Count}")
+    let cabin = world.VoxelBodies |> Seq.find (fun b -> b.StructureTag = 1)
+    Assert.True(cabin.SolidCount > 1500, $"expected fine-voxel cabin: {cabin.SolidCount}")
+
+    // Surface boulders start seated (kinematic) and do not roll away on tick 0..60.
+    let initialRockPos =
+        [| for i in 0 .. world.RockCount - 1 -> world.RockPositionAt i |]
+
+    TestKit.stepAll 60 InputFrame.empty world |> ignore
+
+    for i in 0 .. world.RockCount - 1 do
+        Assert.False(world.RockExposedAt i, $"rock {i} should stay seated at start")
+        let moved = Vector3.Distance(initialRockPos.[i], world.RockPositionAt i)
+        Assert.True(moved < 0.01f, $"rock {i} rolled on startup: {moved} m")
+
+    // Carving a horizontal slice through the middle of a slender voxel stake
+    // splits the upper half off into an independent dynamic falling VoxelBody!
+    let stake =
+        world.VoxelBodies
+        |> Seq.find (fun b -> b.StructureTag = 10)
+
+    let stakePose = world.Physics.Simulation.Bodies.[stake.BodyHandle].Pose
+    let chips = ResizeArray<VoxelChip>()
+    let mutable rng = Rng.create 42UL
+    let carved = stake.CarveWorldSphere(stakePose, stakePose.Position, 0.16f, 2.0f, Vector3.UnitX, chips, &rng)
+    Assert.True(carved > 0 && chips.Count > 0, "carving should remove voxels and emit debris chips")
+    let mutable nextId = 9000
+    let split = stake.SplitDisconnected(world.Physics.Simulation, world.Physics.Pool, fun () -> nextId <- nextId + 1; nextId)
+    Assert.True(split.Count >= 1, $"cutting a pole in half must detach the upper half as a rigid dynamic VoxelBody: split={split.Count}")
+    Assert.False(split.[0].IsAnchored, "detached upper half must be dynamic")
+
+[<Fact>]
+let ``bagger288.mid parses and synthesizes into a non-silent looping PCM buffer`` () =
+    let rec findRepoRoot (dir: DirectoryInfo) =
+        if isNull dir then failwith "repo root not found"
+        elif File.Exists(Path.Combine(dir.FullName, "Gravemaskin.slnx")) then dir.FullName
+        else findRepoRoot dir.Parent
+
+    let root = findRepoRoot (DirectoryInfo(AppContext.BaseDirectory))
+    let midiPath = Path.Combine(root, "src", "Gravemaskin", "Assets", "bagger288.mid")
+    Assert.True(File.Exists midiPath, $"expected MIDI asset at {midiPath}")
+    let bytes = File.ReadAllBytes midiPath
+    let sound = Gravemaskin.ProcGen.BaggerSynth.renderMidi bytes
+    Assert.Equal(22050, sound.SampleRate)
+    // Full song with 100 BPM verses + 200 BPM gabber choruses (~125-135s)
+    Assert.InRange(sound.Samples.Length, 22050 * 115, 22050 * 140)
+    let mutable peak = 0
+    for s in sound.Samples do
+        let a = abs (int s)
+        if a > peak then peak <- a
+    Assert.True(peak > 10000, $"rendered MIDI should be audible: peak={peak}")

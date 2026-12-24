@@ -48,13 +48,19 @@ module Moisture =
                     top <- y
 
             if top >= 0 then
+                let surfaceIndex = state.Index(x, top, z)
+                let beforeSurface = state.Moisture.[surfaceIndex]
+
                 // Water table: saturate everything at/below it.
                 for y in 0 .. min top (tableCells - 1) do
                     state.Moisture.[state.Index(x, y, z)] <- 255uy
 
-                // Capillary wicking: each cell pulls moisture from the
-                // wetter cell below (slow: one step per visit).
-                for y in max 1 tableCells .. top do
+                // Capillary wicking: moisture rises only a realistic fringe
+                // (~0.5 m / 2 cells) above the water table so high dry ground
+                // does not silently turn wet over time.
+                let wickTop = min top (tableCells + 1)
+
+                for y in max 1 tableCells .. wickTop do
                     let index = state.Index(x, y, z)
                     let below = state.Moisture.[state.Index(x, y - 1, z)]
                     let current = state.Moisture.[index]
@@ -65,10 +71,13 @@ module Moisture =
                         state.Moisture.[index] <- byte (min 255 (int current + 8))
 
                 // Surface evaporation.
-                let surfaceIndex = state.Index(x, top, z)
-
                 if top >= tableCells && state.Moisture.[surfaceIndex] > 0uy then
                     // Saturating: 255 − 4 − 4 … lands on 3, and 3uy − 4uy = 255.
                     state.Moisture.[surfaceIndex] <- byte (max 0 (int state.Moisture.[surfaceIndex] - 4))
+
+                if state.Moisture.[surfaceIndex] <> beforeSurface then
+                    let tileX = x / SoilConfig.TileSize
+                    let tileZ = z / SoilConfig.TileSize
+                    state.DirtyRender.[tileZ * state.TilesX + tileX] <- true
 
         (cursor + ColumnBudget) % columns

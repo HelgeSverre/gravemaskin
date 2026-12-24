@@ -25,7 +25,9 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
     let stickPivot = boomPivot + Vector3(1.9f, 0.0f, 0.0f) * scale
     let stickCenter = stickPivot + Vector3(0.55f, 0.0f, 0.0f) * scale
     let bucketPivot = stickPivot + Vector3(1.1f, 0.0f, 0.0f) * scale
-    let bucketCenter = bucketPivot + Vector3(0.30f, 0.0f, 0.0f) * scale
+    let bucketCenter =
+        if rig.IsBucketWheel then bucketPivot
+        else bucketPivot + Vector3(0.30f, 0.0f, 0.0f) * scale
 
     let chassis =
         Bepu.addDynamicBox simulation chassisCenter (Vector3(1.7f, 0.5f, 1.4f) * scale) massChassis
@@ -47,7 +49,11 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
     let bucketSize = Vector3(0.5f, 0.4f, 0.6f) * scale
 
     let bucket =
-        Bepu.addDynamicOpenBucket simulation physics.Pool bucketCenter bucketSize massBucket
+        if rig.IsBucketWheel then
+            // Centered symmetric body so the 18-bucket wheel spins true on its hub axle with zero wobble.
+            Bepu.addDynamicBox simulation bucketCenter (Vector3(1.15f, 1.15f, 0.36f) * scale) massBucket
+        else
+            Bepu.addDynamicOpenBucket simulation physics.Pool bucketCenter bucketSize massBucket
 
     // Every constraint is tracked so a machine can be despawned cleanly.
     let constraintHandles = ResizeArray<ConstraintHandle>(16)
@@ -91,9 +97,10 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
             Bepu.addHinge simulation stick bucket Vector3.UnitZ (bucketPivot - stickCenter) (bucketPivot - bucketCenter)
         )
 
-        constraintHandles.Add(
-            Bepu.addTwistLimit simulation stick bucket rig.BucketJoint.MinAngle rig.BucketJoint.MaxAngle
-        )
+        if not rig.IsBucketWheel then
+            constraintHandles.Add(
+                Bepu.addTwistLimit simulation stick bucket rig.BucketJoint.MinAngle rig.BucketJoint.MaxAngle
+            )
 
         Bepu.addAngularMotor simulation stick bucket Vector3.UnitZ
 
@@ -237,18 +244,25 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
     member _.BucketTipPosition =
         let bucketRef = simulation.Bodies.[bucket]
 
-        // The cutting edge is the TEETH: they protrude past the mouth lip
-        // (local −X side), so they reach below the surface while the shell
-        // still rests on it — the carve then removes the support and the
-        // bucket sinks in. A probe inside the shell footprint can never
-        // start a cut against rigid terrain collision.
-        let tipLocal =
-            Vector3.Transform(
-                Vector3(-(rig.BucketTipRadius - 0.25f * scale), -0.2f * scale, 0.0f),
-                Quaternion.CreateFromAxisAngle(Vector3.UnitZ, Tuning.BucketTilt)
-            )
+        if rig.IsBucketWheel then
+            // Bottom-front cutting rim of the spinning 18-bucket wheel.
+            let stickPose = simulation.Bodies.[stick].Pose
+            let forward = Vector3.Transform(Vector3.UnitX, stickPose.Orientation)
+            let wheelRadius = 0.62f * scale
+            bucketRef.Pose.Position + Vector3(0.0f, -wheelRadius, 0.0f) + forward * (wheelRadius * 0.35f)
+        else
+            // The cutting edge is the TEETH: they protrude past the mouth lip
+            // (local −X side), so they reach below the surface while the shell
+            // still rests on it — the carve then removes the support and the
+            // bucket sinks in. A probe inside the shell footprint can never
+            // start a cut against rigid terrain collision.
+            let tipLocal =
+                Vector3.Transform(
+                    Vector3(-(rig.BucketTipRadius - 0.25f * scale), -0.2f * scale, 0.0f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, Tuning.BucketTilt)
+                )
 
-        bucketRef.Pose.Position + Vector3.Transform(tipLocal, bucketRef.Pose.Orientation)
+            bucketRef.Pose.Position + Vector3.Transform(tipLocal, bucketRef.Pose.Orientation)
 
     /// Rake angle (rad) of the bucket's bottom plate relative to the cutting
     /// direction, measured in the vertical plane: 0 = plate parallel to the
@@ -630,7 +644,16 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
     member this.CuttingEdgeVelocity =
         let bucketRef = simulation.Bodies.[bucket]
         let offset = this.BucketTipPosition - bucketRef.Pose.Position
-        bucketRef.Velocity.Linear + Vector3.Cross(bucketRef.Velocity.Angular, offset)
+        let v = bucketRef.Velocity.Linear + Vector3.Cross(bucketRef.Velocity.Angular, offset)
+
+        if rig.IsBucketWheel then
+            // Include tangential wheel-rim velocity so spinning the wheel
+            // continuously cuts soil and chews voxel structures even while stationary.
+            let spin = MathF.Abs(laggedAxes.[Hydraulics.Bucket]) * 2.8f
+            let stickForward = Vector3.Transform(Vector3.UnitX, simulation.Bodies.[stick].Pose.Orientation)
+            v + stickForward * (spin * 0.62f * scale)
+        else
+            v
 
     /// True when some cylinder is commanded hard but barely moving — the
     /// relief-valve squeal observable.
@@ -706,38 +729,44 @@ type Machine(physics: Physics, rig: MachineRig, origin: Vector3, yaw: float32) =
             snd rig.Spec.Circuits.[min circuit (rig.Spec.Circuits.Length - 1)] * 1.0e6f
 
         for i in 0..2 do
-            let joint = joints.[i]
-            let axis = laggedAxes.[i]
-            let angle = jointAngle jointParents.[i] jointChildren.[i] motorAxes.[i]
-            let mutable direction = MathF.Sign axis |> float32
+            if rig.IsBucketWheel && i = 2 then
+                // Bucket-wheel excavator: continuous 360° wheel rotation driven by Bucket axis.
+                let axis = laggedAxes.[2]
+                let velocity = axis * 2.8f * grantedScale.[2]
+                retune 2 motors.[2] motorAxes.[2] velocity 240000.0f
+            else
+                let joint = joints.[i]
+                let axis = laggedAxes.[i]
+                let angle = jointAngle jointParents.[i] jointChildren.[i] motorAxes.[i]
+                let mutable direction = MathF.Sign axis |> float32
 
-            // Don't command into the stops; the stops themselves are hard
-            // TwistLimit constraints (a cylinder bottoming out is a
-            // structural stop — external force can't bend a joint past it).
-            if (angle >= joint.MaxAngle && direction > 0.0f)
-               || (angle <= joint.MinAngle && direction < 0.0f) then
-                direction <- 0.0f
+                // Don't command into the stops; the stops themselves are hard
+                // TwistLimit constraints (a cylinder bottoming out is a
+                // structural stop — external force can't bend a joint past it).
+                if (angle >= joint.MaxAngle && direction > 0.0f)
+                   || (angle <= joint.MinAngle && direction < 0.0f) then
+                    direction <- 0.0f
 
-            let velocity =
-                if direction = 0.0f then
-                    0.0f
-                else
-                    direction
-                    * Linkage.angularVelocity joint angle grantedFlow.[i] direction
+                let velocity =
+                    if direction = 0.0f then
+                        0.0f
+                    else
+                        direction
+                        * Linkage.angularVelocity joint angle grantedFlow.[i] direction
 
-            // Holding (axis 0): check valves hold whichever chamber the
-            // load presses on, so the holding cap is the STRONGER of the
-            // two (using the extend chamber unconditionally under-held some
-            // joints and over-held others — review finding).
-            let cap =
-                if direction = 0.0f then
-                    max
-                        (Linkage.torqueCap joint angle 1.0f (relief joint.Circuit))
-                        (Linkage.torqueCap joint angle -1.0f (relief joint.Circuit))
-                else
-                    Linkage.torqueCap joint angle direction (relief joint.Circuit)
+                // Holding (axis 0): check valves hold whichever chamber the
+                // load presses on, so the holding cap is the STRONGER of the
+                // two (using the extend chamber unconditionally under-held some
+                // joints and over-held others — review finding).
+                let cap =
+                    if direction = 0.0f then
+                        max
+                            (Linkage.torqueCap joint angle 1.0f (relief joint.Circuit))
+                            (Linkage.torqueCap joint angle -1.0f (relief joint.Circuit))
+                    else
+                        Linkage.torqueCap joint angle direction (relief joint.Circuit)
 
-            retune i motors.[i] motorAxes.[i] velocity cap
+                retune i motors.[i] motorAxes.[i] velocity cap
 
         // 4. Swing (plain motor with its own relief-ish cap + brake).
         let swingAxis = laggedAxes.[Hydraulics.Swing]

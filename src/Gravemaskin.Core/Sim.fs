@@ -1,7 +1,9 @@
 namespace Gravemaskin
 
 open System
+open System.Collections.Generic
 open System.Numerics
+open BepuPhysics
 
 /// The mutable world (bloom precedent). The house invariant is headless
 /// determinism behind Step(InputFrame), not immutability: BEPU is pool-based
@@ -65,9 +67,33 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
     // would push the machine harder than the machine pushes the soil.
     let mutable cutForceCap = infinityf
     let mutable lastSoilSample = struct (0uy, 0uy, 0uy)
-    // Scenery: trees are static trunks; the shell draws them at ground level.
+    // Scenery: trees are kinematic trunks that can be uprooted into dynamic
+    // bodies; props are physical cones, stakes, crates, barrels, and modular
+    // destructible cabin panels.
     let treePositions = ResizeArray<Vector3>(96)
     let treeHeights = ResizeArray<float32>(96)
+    let treeHandles = ResizeArray<BepuPhysics.BodyHandle>(96)
+    let treeAnchored = ResizeArray<bool>(96)
+    let treeBaseGround = ResizeArray<float32>(96)
+    let propHandles = ResizeArray<BepuPhysics.BodyHandle>(64)
+    let propSizes = ResizeArray<Vector3>(64)
+    let propMasses = ResizeArray<float32>(64)
+    let propColors = ResizeArray<Vector3>(64)
+    let propKinds = ResizeArray<byte>(64)
+    let propAnchored = ResizeArray<bool>(64)
+    // Teardown-style fine-voxel destructible bodies + flying debris chips.
+    let voxelBodies = ResizeArray<VoxelBody>(128)
+    let voxelChips = ResizeArray<VoxelChip>(512)
+    let mutable nextVoxelId = 1
+
+    let allocVoxelId () =
+        let id = nextVoxelId
+        nextVoxelId <- nextVoxelId + 1
+        id
+
+    /// Closed once: a fresh closure per tick would break the zero-alloc gate.
+    let allocVoxelIdF: unit -> int = allocVoxelId
+
 
     let surfaceHeight (x: float32) (z: float32) =
         match soilState with
@@ -632,21 +658,51 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
 
     member _.Rocks = rockHandles
 
-    /// Plant one tree: a static trunk the machine can't drive through.
+    /// Plant one tree: a kinematic trunk that blocks the machine until
+    /// undermined by digging or struck hard enough to uproot.
     member _.AddTree(x: float32, z: float32, height: float32) =
         let ground = surfaceHeight x z
-        // The trunk runs well below grade so it still blocks after the
-        // ground beside it has been dug away.
-        Bepu.addStaticCylinder physics.Simulation (Vector3(x, ground + height * 0.5f - 1.5f, z)) (0.05f * height) (height + 3.0f)
-        |> ignore
+        let trunkLen = height * 0.7f
+        let handle =
+            Bepu.addKinematicCylinder
+                physics.Simulation
+                (Vector3(x, ground + trunkLen * 0.5f, z))
+                (0.06f * height)
+                trunkLen
 
         treePositions.Add(Vector3(x, ground, z))
         treeHeights.Add height
+        treeHandles.Add handle
+        treeAnchored.Add true
+        treeBaseGround.Add ground
 
     member _.TreeCount = treePositions.Count
 
-    /// Dress the job site: spruce on the open ground, loose boulders on
-    /// the surface, the site cabin by the yard. No-op without a site.
+    /// Add one independent dynamic prop (cones, barrels).
+    member _.AddDynamicProp(position: Vector3, size: Vector3, mass: float32, color: Vector3, kind: PropKind) =
+        let h = Bepu.addDynamicBox physics.Simulation position size mass
+        let mutable bodyRef = physics.Simulation.Bodies.[h]
+        bodyRef.Awake <- false
+        propHandles.Add h
+        propSizes.Add size
+        propMasses.Add mass
+        propColors.Add color
+        propKinds.Add(byte kind)
+        propAnchored.Add false
+
+    /// Register a Teardown-style VoxelBody and build its greedy BEPU Compound collider.
+    member _.AddVoxelBody(body: VoxelBody) =
+        if body.RebuildBody(physics.Simulation, physics.Pool, None, BodyVelocity()) then
+            voxelBodies.Add body
+
+    member _.VoxelBodies: IReadOnlyList<VoxelBody> = voxelBodies
+    member _.RockCount = rockHandles.Count
+    member _.RockPositionAt(i: int) = physics.Simulation.Bodies.[rockHandles.[i]].Pose.Position
+    member _.RockExposedAt(i: int) = rockExposed.[i]
+
+    /// Dress the job site: spruce on the open ground, seated boulders on the
+    /// surface, Teardown-style fine-voxel structures (cabin, brick wall, crates,
+    /// pit stakes), and knockable cones and barrels. No-op without a site.
     member this.SeedScenery() =
         match soilState with
         | Some state when state.Site.IsSome ->
@@ -677,21 +733,224 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
                 let z = 3.0f + Rng.nextFloat32 &rng * (site.WorldZ - 6.0f)
                 let radius = 0.28f + Rng.nextFloat32 &rng * 0.34f
 
-                if Terrain.isOpenGround site x z && rockHandles.Count < 120 then
-                    this.AddRock(Vector3(x, surfaceHeight x z + radius * 0.8f, z), radius, true)
+                if
+                    Terrain.isOpenGround site x z
+                    && surfaceHeight x z > state.WaterTableHeight + 0.35f
+                    && rockHandles.Count < 120
+                then
+                    this.AddRock(Vector3(x, surfaceHeight x z + radius * 0.15f, z), radius, false)
 
-            // Site cabin: a 5 × 2.5 × 2.4 m box on the yard's north side.
-            Bepu.addStaticBox
-                physics.Simulation
-                (Vector3(site.CabinX, site.PadHeight + 1.25f, site.CabinZ))
-                (Vector3(5.0f, 2.5f, 2.4f))
-            |> ignore
+            // ---- 1. Teardown-style fine-voxel Site Cabin (~2,200 voxels @ 16 cm) ----
+            let cx, cz, cy = site.CabinX, site.CabinZ, site.PadHeight
+            let cabin = VoxelStructures.createCabin (allocVoxelId ()) (Vector3(cx, cy, cz))
+            this.AddVoxelBody cabin
+
+            // ---- 2. Brick retaining wall (480 voxels @ 15 cm) ----
+            let wallOrigin = Vector3(cx + 4.2f, surfaceHeight (cx + 4.8f) (cz - 0.6f), cz - 0.75f)
+            this.AddVoxelBody(VoxelStructures.createBrickWall (allocVoxelId ()) wallOrigin)
+
+            // ---- 3. Hollow wooden shipping crates (~190 voxels each @ 12 cm) ----
+            for (dx, dz) in [| -3.6f, 0.5f; -3.6f, -0.7f |] do
+                let x, z = cx + dx, cz + dz
+                this.AddVoxelBody(VoxelStructures.createCrate (allocVoxelId ()) (Vector3(x, surfaceHeight x z, z)))
+
+            // ---- 4. Slender voxel pit stakes (11 voxels each @ 8.5 cm) ----
+            let midX = (site.PitMinX + site.PitMaxX) * 0.5f
+            let midZ = (site.PitMinZ + site.PitMaxZ) * 0.5f
+            let stakePoints =
+                [| site.PitMinX, site.PitMinZ
+                   midX, site.PitMinZ
+                   site.PitMaxX, site.PitMinZ
+                   site.PitMaxX, midZ
+                   site.PitMaxX, site.PitMaxZ
+                   midX, site.PitMaxZ
+                   site.PitMinX, site.PitMaxZ
+                   site.PitMinX, midZ |]
+
+            for sIdx in 0 .. stakePoints.Length - 1 do
+                let sx, sz = stakePoints.[sIdx]
+                this.AddVoxelBody(VoxelStructures.createStake (allocVoxelId ()) (10 + sIdx) (Vector3(sx, surfaceHeight sx sz, sz)))
+
+            // ---- 5. Knockable traffic cones & steel barrels ----
+            for (dx, dz) in [| 6.6f, -3.4f; 6.6f, 1.4f; 5.4f, -3.4f; 5.4f, 1.4f |] do
+                let x = site.YardX + dx
+                let z = site.YardZ + dz
+                this.AddDynamicProp(Vector3(x, surfaceHeight x z + 0.27f, z), Vector3(0.34f, 0.54f, 0.34f), 5.0f, Vector3(0.95f, 0.33f, 0.04f), PropKind.Cone)
+
+            for (dx, dz) in [| 3.2f, -0.6f; 3.2f, 0.2f; 3.8f, -0.2f |] do
+                let x = cx + dx
+                let z = cz + dz
+                this.AddDynamicProp(Vector3(x, surfaceHeight x z + 0.44f, z), Vector3(0.56f, 0.88f, 0.56f), 32.0f, Vector3(0.20f, 0.38f, 0.52f), PropKind.Barrel)
         | _ -> ()
+
+    /// Free a standing trunk from its roots (kinematic → dynamic).
+    member private _.UprootTree(i: int, impulse: Vector3) =
+        if treeAnchored.[i] then
+            treeAnchored.[i] <- false
+            let h = treeHeights.[i]
+            let shape = BepuPhysics.Collidables.Cylinder(0.06f * h, h * 0.7f)
+            let mutable inertia = shape.ComputeInertia(45.0f * h)
+            physics.Simulation.Bodies.SetLocalInertia(treeHandles.[i], &inertia)
+            let mutable bodyRef = physics.Simulation.Bodies.[treeHandles.[i]]
+            bodyRef.Awake <- true
+
+            if impulse.LengthSquared() > 1e-4f then
+                bodyRef.ApplyLinearImpulse impulse
+
+    /// Teardown-style voxel carving, connected-component splitting, impact
+    /// fracture, debris chip simulation, and uprootable trees.
+    member private this.PropTick(state: SoilState) =
+        let dt = Tuning.FixedDt
+
+        // 1. Step flying voxel debris chips (gravity + simple ground bounce).
+        let mutable ci = 0
+
+        while ci < voxelChips.Count do
+            let c = voxelChips.[ci]
+            let age = c.Age + dt
+
+            if age > 5.5f then
+                voxelChips.[ci] <- voxelChips.[voxelChips.Count - 1]
+                voxelChips.RemoveAt(voxelChips.Count - 1)
+            else
+                let mutable vel = c.Velocity + Vector3(0.0f, -9.81f * dt, 0.0f)
+                let mutable pos = c.Position + vel * dt
+                let ground = Soil.surfaceHeight state pos.X pos.Z + c.Size * 0.5f
+
+                if pos.Y < ground then
+                    pos.Y <- ground
+                    vel.Y <- -vel.Y * 0.25f
+                    vel.X <- vel.X * 0.65f
+                    vel.Z <- vel.Z * 0.65f
+
+                voxelChips.[ci] <-
+                    { Position = pos
+                      Velocity = vel
+                      Color = c.Color
+                      Size = c.Size
+                      Age = age }
+
+                ci <- ci + 1
+
+        let hasMachine, tipPos, tipVel, tipSpeed, bucketPos, chassisPos, chassisSpeed, mScale =
+            match machine with
+            | Some m ->
+                let tv = m.CuttingEdgeVelocity
+                let chRef = physics.Simulation.Bodies.[m.Chassis]
+                let bkPos = physics.Simulation.Bodies.[m.Bucket].Pose.Position
+                true, m.BucketTipPosition, tv, tv.Length(), bkPos, chRef.Pose.Position, chRef.Velocity.Linear.Length(), m.Rig.Scale
+            | None -> false, Vector3.Zero, Vector3.Zero, 0.0f, Vector3.Zero, Vector3.Zero, 0.0f, 1.0f
+
+        let mutable brokeAny = false
+        let initialCount = voxelBodies.Count
+
+        for i in 0 .. initialCount - 1 do
+            let body = voxelBodies.[i]
+
+            if body.HasBody && body.SolidCount > 0 then
+                let bodyRef = physics.Simulation.Bodies.[body.BodyHandle]
+                let pose = bodyRef.Pose
+                let mutable needsSplit = false
+
+                // Soil undermining check on anchored structures (amortized).
+                if body.IsAnchored && (int (tick % 12L) = i % 12) then
+                    let drop = if body.StructureTag >= 10 && body.StructureTag < 20 then 0.20f else 0.35f
+                    if body.CheckSoilSupport(pose, surfaceHeightF, drop) then
+                        needsSplit <- true
+
+                // Bucket / chassis carving into fine voxels.
+                if hasMachine then
+                    let broadR = body.BoundingRadius + 1.2f * mScale
+
+                    if Vector3.Distance(tipPos, pose.Position) < broadR || Vector3.Distance(bucketPos, pose.Position) < broadR then
+                        if tipSpeed > 0.12f then
+                            let carveR = 0.42f * mScale
+                            let r1 = body.CarveWorldSphere(pose, tipPos, carveR, tipSpeed, tipVel, voxelChips, &rng)
+                            let r2 = body.CarveWorldSphere(pose, bucketPos, carveR * 0.9f, tipSpeed, tipVel, voxelChips, &rng)
+
+                            if r1 + r2 > 0 then
+                                needsSplit <- true
+                                brokeAny <- true
+
+                    if chassisSpeed > 0.25f && Vector3.Distance(chassisPos, pose.Position) < body.BoundingRadius + 1.35f * mScale then
+                        let r3 = body.CarveWorldSphere(pose, chassisPos, 0.70f * mScale, chassisSpeed * 1.4f, bodyRef.Velocity.Linear, voxelChips, &rng)
+
+                        if r3 > 0 then
+                            needsSplit <- true
+                            brokeAny <- true
+
+                // Secondary impact fracture when a falling dynamic chunk slams the ground!
+                if not body.IsAnchored then
+                    let curVy = bodyRef.Velocity.Linear.Y
+                    let prevVy = body.LastVelocityY
+                    body.LastVelocityY <- curVy
+
+                    if prevVy < -2.4f && curVy > prevVy + 1.8f && body.SolidCount >= 8 then
+                        let impactPt = pose.Position - Vector3(0.0f, body.BoundingRadius * 0.45f, 0.0f)
+                        let r = body.CarveWorldSphere(pose, impactPt, 0.38f, 1.0f, Vector3(0.0f, 1.2f, 0.0f), voxelChips, &rng)
+
+                        if r > 0 then
+                            needsSplit <- true
+                            brokeAny <- true
+
+                if needsSplit then
+                    if body.SolidCount <= 0 then
+                        body.Dispose(physics.Simulation, physics.Pool)
+                    elif voxelBodies.Count < 96 then
+                        let children = body.SplitDisconnected(physics.Simulation, physics.Pool, allocVoxelIdF)
+
+                        for c in children do
+                            voxelBodies.Add c
+                    else
+                        body.RebuildBody(physics.Simulation, physics.Pool, Some pose, bodyRef.Velocity) |> ignore
+
+        // Prune fully destroyed voxel bodies.
+        let mutable vi = 0
+
+        while vi < voxelBodies.Count do
+            if not voxelBodies.[vi].HasBody || voxelBodies.[vi].SolidCount <= 0 then
+                voxelBodies.[vi].Dispose(physics.Simulation, physics.Pool)
+                voxelBodies.RemoveAt vi
+            else
+                vi <- vi + 1
+
+        if brokeAny then
+            events.Add RockStruck
+
+        // Uprootable trees: undermined roots or hard slam from the bucket.
+        for i in 0 .. treeHandles.Count - 1 do
+            if treeAnchored.[i] && (int (tick % 8L) = i % 8) then
+                let pos = treePositions.[i]
+                let ground = Soil.surfaceHeight state pos.X pos.Z
+
+                if treeBaseGround.[i] - ground > 0.45f then
+                    this.UprootTree(i, Vector3(40.0f, 0.0f, 20.0f))
+                elif hasMachine && tipSpeed > 0.85f then
+                    let dx = tipPos.X - pos.X
+                    let dz = tipPos.Z - pos.Z
+
+                    if dx * dx + dz * dz < 0.75f * 0.75f && tipPos.Y > ground && tipPos.Y < ground + treeHeights.[i] * 0.6f then
+                        let pushDir = Vector3.Normalize(Vector3(tipVel.X, 0.2f, tipVel.Z))
+                        this.UprootTree(i, pushDir * (45.0f * treeHeights.[i] * 2.0f))
+                        events.Add RockStruck
 
     /// Expose rocks the digging uncovers (kinematic → dynamic) and raise
     /// RockStruck when the cutting edge slams one.
     member private _.RockTick(state: SoilState) =
         rockStruckCooldown <- max 0 (rockStruckCooldown - 1)
+
+        let exposeRock (i: int) =
+            if not rockExposed.[i] then
+                rockExposed.[i] <- true
+                let shape = BepuPhysics.Collidables.Sphere(rockRadii.[i])
+                let volume = 4.0f / 3.0f * System.MathF.PI * rockRadii.[i] ** 3.0f
+                let mutable inertia = shape.ComputeInertia(volume * 2600.0f)
+                // Kinematic→dynamic MUST go through SetLocalInertia: a
+                // direct LocalInertia write corrupts solver batches
+                // (AccessViolation in ScatterInertia, found the hard way).
+                physics.Simulation.Bodies.SetLocalInertia(rockHandles.[i], &inertia)
+                let mutable exposedRef = physics.Simulation.Bodies.[rockHandles.[i]]
+                exposedRef.Awake <- true
 
         // Exposure is amortized: a few rocks per tick, round-robin by tick.
         for i in 0 .. rockHandles.Count - 1 do
@@ -704,16 +963,7 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
                 // floor: a dynamic body released below the one-sided surface
                 // mesh falls out of the world.
                 if surface < position.Y - rockRadii.[i] * 0.25f then
-                    rockExposed.[i] <- true
-                    let shape = BepuPhysics.Collidables.Sphere(rockRadii.[i])
-                    let volume = 4.0f / 3.0f * System.MathF.PI * rockRadii.[i] ** 3.0f
-                    let mutable inertia = shape.ComputeInertia(volume * 2600.0f)
-                    // Kinematic→dynamic MUST go through SetLocalInertia: a
-                    // direct LocalInertia write corrupts solver batches
-                    // (AccessViolation in ScatterInertia, found the hard way).
-                    physics.Simulation.Bodies.SetLocalInertia(rockHandles.[i], &inertia)
-                    let mutable exposedRef = physics.Simulation.Bodies.[rockHandles.[i]]
-                    exposedRef.Awake <- true
+                    exposeRock i
 
         match machine with
         | Some m when rockStruckCooldown = 0 ->
@@ -728,6 +978,11 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
                         rockStruckCooldown = 0
                         && Vector3.DistanceSquared(position, edge) < (rockRadii.[i] + 0.2f) ** 2.0f
                     then
+                        // Striking a surface-seated boulder knocks it free.
+                        let surface = Soil.surfaceHeight state position.X position.Z
+                        if position.Y >= surface then
+                            exposeRock i
+
                         events.Add RockStruck
                         rockStruckCooldown <- 30
         | _ -> ()
@@ -1118,6 +1373,7 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
             moistureCursor <- Moisture.tick state state.WaterTableHeight moistureCursor
             this.CompactionTick state
             this.RockTick state
+            this.PropTick state
             physics.SwapDirtyTiles(state, World.MeshSwapBudget) |> ignore
         | None -> ()
 
@@ -1163,15 +1419,58 @@ type World(seed: uint64, threadCount: int, soil: SoilSetup option) =
             snapshot.RockPositions.[i] <- physics.Simulation.Bodies.[rockHandles.[i]].Pose.Position
             snapshot.RockRadii.[i] <- rockRadii.[i]
 
-        // Trees ride the ground they stand on (dig beside one and it sinks
-        // with the bank rather than hovering).
+        // Trees: anchored trees ride the ground; uprooted trees follow their
+        // dynamic BEPU body pose (position = trunk root, orientation = tilt).
         let treeCount = min treePositions.Count snapshot.TreePositions.Length
         snapshot.TreeCount <- treeCount
 
         for i in 0 .. treeCount - 1 do
-            let position = treePositions.[i]
-            snapshot.TreePositions.[i] <- Vector3(position.X, surfaceHeight position.X position.Z, position.Z)
-            snapshot.TreeHeights.[i] <- treeHeights.[i]
+            let height = treeHeights.[i]
+            snapshot.TreeHeights.[i] <- height
+
+            if treeAnchored.[i] then
+                let position = treePositions.[i]
+                snapshot.TreePositions.[i] <- Vector3(position.X, surfaceHeight position.X position.Z, position.Z)
+                snapshot.TreeOrientations.[i] <- Quaternion.Identity
+            else
+                let pose = physics.Simulation.Bodies.[treeHandles.[i]].Pose
+                let rootOffset = Vector3.Transform(Vector3(0.0f, -height * 0.35f, 0.0f), pose.Orientation)
+                snapshot.TreePositions.[i] <- pose.Position + rootOffset
+                snapshot.TreeOrientations.[i] <- pose.Orientation
+
+        // Destructible/physical world props (cones, barrels).
+        let propCount = min propHandles.Count snapshot.PropPositions.Length
+        snapshot.PropCount <- propCount
+
+        for i in 0 .. propCount - 1 do
+            let pose = physics.Simulation.Bodies.[propHandles.[i]].Pose
+            snapshot.PropPositions.[i] <- pose.Position
+            snapshot.PropOrientations.[i] <- pose.Orientation
+            snapshot.PropSizes.[i] <- propSizes.[i]
+            snapshot.PropColors.[i] <- propColors.[i]
+            snapshot.PropKinds.[i] <- propKinds.[i]
+            snapshot.PropAnchored.[i] <- propAnchored.[i]
+
+        // Teardown-style VoxelBody poses for smooth render interpolation.
+        let vCount = min voxelBodies.Count snapshot.VoxelBodyIds.Length
+        snapshot.VoxelBodyCount <- vCount
+
+        for i in 0 .. vCount - 1 do
+            let b = voxelBodies.[i]
+            let pose = physics.Simulation.Bodies.[b.BodyHandle].Pose
+            snapshot.VoxelBodyIds.[i] <- b.Id
+            snapshot.VoxelBodyPositions.[i] <- pose.Position
+            snapshot.VoxelBodyOrientations.[i] <- pose.Orientation
+
+        // Flying voxel debris chips.
+        let cCount = min voxelChips.Count snapshot.ChipPositions.Length
+        snapshot.ChipCount <- cCount
+
+        for i in 0 .. cCount - 1 do
+            let c = voxelChips.[i]
+            snapshot.ChipPositions.[i] <- c.Position
+            snapshot.ChipColors.[i] <- c.Color
+            snapshot.ChipSizes.[i] <- c.Size
 
     interface System.IDisposable with
         member _.Dispose() = (physics :> System.IDisposable).Dispose()

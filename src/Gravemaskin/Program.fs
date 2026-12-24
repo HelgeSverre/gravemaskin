@@ -148,6 +148,7 @@ let main args =
     let mutable menuOpen = false
     let helpToggle = Latch()
     let mutable helpOpen = previewDir.IsNone && not demoMode
+    let escToggle = Latch()
     let saveToggle = Latch()
     let loadToggle = Latch()
     // Gamepad: connection, mapping and camera mode in one object; the raw
@@ -204,14 +205,13 @@ let main args =
     let mutable statFrames = 0
     let mutable statTime = 0.0
     let mutable statFps = 0.0f
-    let mutable pitProgress = -1.0f
 
-    /// Positional face-button names for the connected device (top, bottom, right).
+    /// Positional face-button names for the connected device (top, bottom, right, left).
     let faceButtonNames () =
         if PadMapping.isPlayStation pad.Name then
-            "TRIANGLE", "CROSS", "CIRCLE"
+            "Triangle", "Cross", "Circle", "Square"
         else
-            "Y", "A", "B"
+            "Y", "A", "B", "X"
 
     window.add_Load (fun () ->
         gl <- GL.GetApi window
@@ -263,7 +263,7 @@ let main args =
         world.SnapshotInto current
 
         input.Mice.[0].add_Scroll (fun _ scroll ->
-            orbitDistance <- Math.Clamp(orbitDistance - scroll.Y * 1.2f, 3.0f, 30.0f)))
+            orbitDistance <- Math.Clamp(orbitDistance - scroll.Y * 1.2f, 3.0f, 45.0f)))
 
     window.add_Update (fun elapsed ->
         let keyboard = input.Keyboards.[0]
@@ -301,7 +301,7 @@ let main args =
                     - (if pad.State.DpadUp then 1.0f else 0.0f)
 
                 if zoomDir <> 0.0f then
-                    orbitDistance <- Math.Clamp(orbitDistance + zoomDir * float32 elapsed * 8.0f, 3.0f, 30.0f)
+                    orbitDistance <- Math.Clamp(orbitDistance + zoomDir * float32 elapsed * 8.0f, 3.0f, 45.0f)
 
         // F1 toggles fly/brush mode (edge-latched).
         let f1 = keyboard.IsKeyPressed Key.F1
@@ -413,10 +413,12 @@ let main args =
             menuOpen <- not menuOpen
 
             if menuOpen then
+                helpOpen <- false
                 menuSelection <-
                     match world.Machine with
                     | Some m when m.Rig.Spec.Name = "TB216" -> 0
                     | Some m when m.Rig.Spec.Name.Contains "320" -> 2
+                    | Some m when m.Rig.Spec.Name.Contains "293" -> 3
                     | _ -> 1
 
         // H opens a compact control reference. Start with it visible so the
@@ -426,7 +428,10 @@ let main args =
         if helpToggle.Rising(hKey || pad.Actions.Help) then
             helpOpen <- not helpOpen
 
-        if padEvents.Cancel then
+            if helpOpen then
+                menuOpen <- false
+
+        if escToggle.Rising(keyboard.IsKeyPressed Key.Escape) || padEvents.Cancel then
             if menuOpen then
                 menuOpen <- false
             elif helpOpen then
@@ -436,7 +441,7 @@ let main args =
             // Pad navigation: D-pad moves the selection, bottom face button or
             // Start takes it. Keyboard numbers still work as before.
             if padEvents.Navigate <> 0 then
-                menuSelection <- (menuSelection + padEvents.Navigate + 3) % 3
+                menuSelection <- (menuSelection + padEvents.Navigate + 4) % 4
 
             let padConfirm = padEvents.Confirm
 
@@ -447,10 +452,13 @@ let main args =
                     Some Tuning.u17Rig
                 elif keyboard.IsKeyPressed Key.Number3 then
                     Some Tuning.cat320Rig
+                elif keyboard.IsKeyPressed Key.Number4 then
+                    Some Tuning.bagger293Rig
                 elif padConfirm then
                     match menuSelection with
                     | 0 -> Some Tuning.tb216Rig
                     | 2 -> Some Tuning.cat320Rig
+                    | 3 -> Some Tuning.bagger293Rig
                     | _ -> Some Tuning.u17Rig
                 else
                     None
@@ -458,6 +466,8 @@ let main args =
             match pick with
             | Some rig ->
                 world.SwapMachine rig |> ignore
+                if rig.IsBucketWheel && orbitDistance < 18.0f then
+                    orbitDistance <- 20.0f
                 menuOpen <- false
             | None -> ()
 
@@ -477,10 +487,10 @@ let main args =
 
             Settings.save settings
 
-
+        let anyModalOpen = menuOpen || helpOpen
 
         let machineInput =
-            if menuOpen || helpOpen then
+            if anyModalOpen then
                 InputFrame.empty
             elif demoMode then
                 // Scripted dig-swing-dump loop for demos and screenshots —
@@ -662,6 +672,19 @@ let main args =
                                 )
                     | _ -> ()
 
+                // Physical crumb trickle when carrying a loaded bucket that is
+                // tilting forward or swinging briskly (makes dirt feel loose, not glued).
+                if m.BucketLoadKg > 2.0 && (m.Retention < 0.88f || tipVelocity.LengthSquared() > 0.6f) && world.Tick % 4L = 0L then
+                    let domMat = Volume.materialOfByte (byte m.DominantMaterialIndex)
+                    grains.SpawnBurst(
+                        tip + Vector3(0.0f, -0.04f, 0.0f),
+                        Vector3(tipVelocity.X * 0.4f, MathF.Min(tipVelocity.Y, 0.0f) - 0.5f, tipVelocity.Z * 0.4f),
+                        0.28f,
+                        domMat,
+                        moistByte,
+                        3
+                    )
+
                 // Track spray while driving.
                 for side in 0..1 do
                     if MathF.Abs(m.TrackAxis side) > 0.35f then
@@ -707,319 +730,282 @@ let main args =
 
         renderer.RebuildDirtyTiles 4
         let alpha = float32 (accumulator / fixedStep)
-        renderer.Draw(view * projection, cameraPosition, previous, current, alpha, grains, brushHit, brushRadius)
+        renderer.Draw(view * projection, cameraPosition, previous, current, alpha, grains, world.VoxelBodies, brushHit, brushRadius)
 
-        // HUD overlay.
-        let uiScale = MathF.Max(float32 size.Y / 600.0f, 1.5f)
+        // ---- HUD overlay (Nordic Industrial Minimal) ---------------------
+        let s = MathF.Max(float32 size.Y / 900.0f, 1.0f)
         let showHud = previewDir.IsNone
-        let white = Vector4(0.95f, 0.95f, 0.92f, 0.9f)
-        let orange = Vector4(0.95f, 0.55f, 0.1f, 0.95f)
-        let red = Vector4(0.95f, 0.2f, 0.15f, 0.95f)
+        let panelBg = Vector4(0.065f, 0.078f, 0.095f, 0.78f)
+        let panelBgSolid = Vector4(0.065f, 0.078f, 0.095f, 0.90f)
+        let border = Vector4(1.0f, 1.0f, 1.0f, 0.11f)
+        let divider = Vector4(1.0f, 1.0f, 1.0f, 0.08f)
+        let textPrimary = Vector4(0.94f, 0.94f, 0.91f, 0.96f)
+        let textMuted = Vector4(0.62f, 0.66f, 0.69f, 0.90f)
+        let accent = Vector4(0.86f, 0.52f, 0.17f, 0.96f)
+        let danger = Vector4(0.86f, 0.24f, 0.20f, 0.96f)
+        let selectBg = Vector4(0.86f, 0.52f, 0.17f, 0.16f)
+        let selectBorder = Vector4(0.86f, 0.52f, 0.17f, 0.45f)
         hud.Begin(size.X, size.Y)
 
+        // Top-left: compact machine telemetry card.
         match (if showHud then world.Machine else None) with
         | Some m ->
-            let margin = 10.0f * uiScale
-            let line = 11.0f * uiScale
-            hud.Text(margin, margin, uiScale, white, $"PAYLOAD %.0f{m.BucketLoadKg} KG")
+            let padX = 16.0f * s
+            let padY = 16.0f * s
+            let cardW = 228.0f * s
+            let circuitCount = min m.Rig.Spec.Circuits.Length 3
+            let cardH = (118.0f + float32 circuitCount * 18.0f) * s
+            hud.Panel(padX, padY, cardW, cardH, 10.0f * s, panelBg, border)
 
-            hud.Bar(
-                margin,
-                margin + line,
-                70.0f * uiScale,
-                5.0f * uiScale,
-                float32 (m.BucketLoadKg / max m.PayloadCapacityKg 1.0),
-                orange
-            )
+            let innerX = padX + 14.0f * s
+            let innerR = padX + cardW - 14.0f * s
+            let innerW = cardW - 28.0f * s
 
-            // What the teeth are in — the reason one bite curls through
-            // and the next one stalls.
             let tip = m.BucketTipPosition
             let struct (tipMaterial, _) = Soil.surfaceSample state tip.X tip.Z
 
             let soilName =
                 match Volume.materialOfByte tipMaterial with
-                | Topsoil -> "TOPSOIL"
-                | DrySand -> "DRY SAND"
-                | WetSand -> "WET SAND"
-                | Gravel -> "GRAVEL"
-                | Clay -> "CLAY"
-                | Grass -> "TURF"
+                | Topsoil -> "Topsoil"
+                | DrySand -> "Dry Sand"
+                | WetSand -> "Wet Sand"
+                | Gravel -> "Gravel"
+                | Clay -> "Clay"
+                | Grass -> "Turf"
 
-            hud.Text(margin + 78.0f * uiScale, margin + line, uiScale * 0.7f, Vector4(0.85f, 0.85f, 0.82f, 0.7f), soilName)
+            hud.Text(innerX, padY + 11.0f * s, 11.5f * s, textMuted, "PAYLOAD")
+            hud.TextRight(innerR, padY + 11.0f * s, 11.5f * s, textMuted, soilName)
+            hud.Text(innerX, padY + 26.0f * s, 16.0f * s, textPrimary, $"%.0f{m.BucketLoadKg} kg")
+            hud.TextRight(innerR, padY + 30.0f * s, 11.5f * s, textMuted, $"/ %.0f{m.PayloadCapacityKg} kg")
 
-            // Pump-circuit saturation, labeled by the dominant function on
-            // each circuit: a full bar = that pump is maxed out, which is
-            // exactly when everything on it slows down.
-            // The rig says how many pumps it has: the U17-class minis run
-            // three circuits, the Cat 320 one big one.
-            let circuitCount = m.Rig.Spec.Circuits.Length
+            hud.Bar(
+                innerX,
+                padY + 48.0f * s,
+                innerW,
+                4.5f * s,
+                float32 (m.BucketLoadKg / max m.PayloadCapacityKg 1.0),
+                accent
+            )
+
+            hud.Divider(innerX, padY + 62.0f * s, innerW, divider)
 
             let circuitLabel =
-                if circuitCount >= 3 then [| "BOOM"; "STICK"; "SWING" |] else [| "MAIN"; ""; "" |]
+                if circuitCount >= 3 then [| "Boom"; "Stick"; "Swing" |] else [| "Main"; ""; "" |]
 
-            hud.Text(margin, margin + line * 2.5f, uiScale * 0.7f, Vector4(0.85f, 0.85f, 0.82f, 0.7f), "PUMP LOAD")
+            hud.Text(innerX, padY + 70.0f * s, 10.5f * s, textMuted, "HYDRAULICS")
 
-            for circuit in 0 .. min circuitCount 3 - 1 do
+            for circuit in 0 .. circuitCount - 1 do
                 let mutable saturation = 0.0f
 
                 for f in 0..5 do
                     if m.CircuitOf f = circuit then
                         saturation <- MathF.Max(saturation, 1.0f - m.GrantedScale f)
 
-                let y = margin + line * (3.5f + float32 circuit)
-                hud.Text(margin, y, uiScale * 0.8f, white, circuitLabel.[circuit])
-                hud.Bar(margin + 34.0f * uiScale, y, 44.0f * uiScale, 4.0f * uiScale, saturation, orange)
+                let rowY = padY + (87.0f + float32 circuit * 18.0f) * s
+                hud.Text(innerX, rowY, 12.0f * s, textPrimary, circuitLabel.[circuit])
+                hud.Bar(innerX + 54.0f * s, rowY + 4.5f * s, innerW - 54.0f * s, 4.0f * s, saturation, accent)
 
+            let footY = padY + (92.0f + float32 circuitCount * 18.0f) * s
             let tiltDegrees = m.ChassisTilt * 57.3f
 
-            hud.Text(
-                margin,
-                margin + line * 7.0f,
-                uiScale * 0.8f,
-                (if tiltDegrees > 18.0f then red else white),
-                $"TILT %.0f{tiltDegrees}"
-            )
+            let tiltColor =
+                if tiltDegrees > 18.0f then danger
+                elif tiltDegrees > 12.0f then accent
+                else textMuted
+
+            hud.Text(innerX, footY, 12.0f * s, tiltColor, $"Tilt %.0f{tiltDegrees} deg")
 
             if m.StallActive && (world.Tick / 15L) % 2L = 0L then
-                hud.Text(margin, margin + line * 8.2f, uiScale, red, "STALL")
+                hud.TextRight(innerR, footY, 12.0f * s, danger, "STALL")
+            else
+                hud.TextRight(innerR, footY, 11.5f * s, textMuted, m.Rig.Spec.Name)
         | None -> ()
 
-        // The job: dig the staked foundation pit to depth.
-        if showHud then
-            if frameCount % 20L = 0L then
-                pitProgress <- Terrain.pitProgress state
-
-            if pitProgress >= 0.0f then
-                let u = uiScale
-                let x = float32 size.X * 0.5f - 60.0f * u
-                let finished = pitProgress >= 0.97f
-                let label = if finished then "FOUNDATION PIT  DONE" else $"FOUNDATION PIT  %.0f{pitProgress * 100.0f}%%"
-                hud.Text(x, 10.0f * u, u * 0.8f, (if finished then orange else white), label)
-                hud.Bar(x, 20.0f * u, 120.0f * u, 4.0f * u, pitProgress, orange)
-
-        // Small stat line under the tilt readout.
+        // Bottom-left: quiet status pill (pattern, camera mode, FPS).
         if showHud then
             let pattern = if settings.ControlPattern = ControlPattern.Iso then "ISO" else "SAE"
-            let statY = 10.0f * uiScale + 11.0f * uiScale * 9.2f
+            let camActive = pad.IsConnected && pad.CameraMode
+            let statusText = if camActive then $"{pattern}  |  CAM  |  %.0f{statFps} fps" else $"{pattern}  |  %.0f{statFps} fps"
+            let tw = hud.MeasureText(11.5f * s, statusText)
+            let pw = tw + 22.0f * s
+            let ph = 26.0f * s
+            let sx = 16.0f * s
+            let sy = float32 size.Y - ph - 16.0f * s
+            hud.Pill(sx, sy, pw, ph, panelBg, (if camActive then selectBorder else border))
+            hud.Text(sx + 11.0f * s, sy + 7.0f * s, 11.5f * s, (if camActive then accent else textMuted), statusText)
 
-            hud.Text(
-                10.0f * uiScale,
-                statY,
-                uiScale * 0.6f,
-                Vector4(0.9f, 0.9f, 0.88f, 0.55f),
-                $"%.0f{statFps} FPS  {pattern}"
-            )
-
-            if pad.IsConnected && pad.CameraMode then
-                hud.Text(
-                    10.0f * uiScale + 78.0f * uiScale,
-                    statY,
-                    uiScale * 0.6f,
-                    orange,
-                    "CAM"
-                )
-
+        // Bottom-right: minimal shortcut strip (replaces pixel excavator).
         if showHud then
-            // Control diagram: a TB216-liveried side profile (dark tracks,
-            // red skirt, white house/boom, glass, steel bucket) built from
-            // rects — stepped rects fake the gooseneck diagonals. Keys sit
-            // on the parts they drive.
-            let u = uiScale
-            let ox = float32 size.X - 156.0f * u
-            let oy = float32 size.Y - 100.0f * u
-            hud.Solid(ox, oy, 156.0f * u, 90.0f * u, Vector4(0.05f, 0.05f, 0.06f, 0.30f))
-            let track = Vector4(0.13f, 0.13f, 0.14f, 0.72f)
-            let wheel = Vector4(0.04f, 0.04f, 0.05f, 0.8f)
-            let redSkirt = Vector4(0.72f, 0.10f, 0.11f, 0.72f)
-            let body = Vector4(0.92f, 0.90f, 0.85f, 0.68f)
-            let glass = Vector4(0.10f, 0.13f, 0.18f, 0.75f)
-            let steel = Vector4(0.35f, 0.35f, 0.38f, 0.72f)
-            let key = Vector4(1.0f, 1.0f, 1.0f, 0.95f)
-            // undercarriage: track band, wheels, dozer blade
-            hud.Solid(ox + 14.0f * u, oy + 60.0f * u, 48.0f * u, 10.0f * u, track)
-            hud.Solid(ox + 17.0f * u, oy + 63.0f * u, 6.0f * u, 6.0f * u, wheel)
-            hud.Solid(ox + 53.0f * u, oy + 63.0f * u, 6.0f * u, 6.0f * u, wheel)
-            hud.Solid(ox + 60.0f * u, oy + 58.0f * u, 8.0f * u, 3.0f * u, steel)
-            hud.Solid(ox + 66.0f * u, oy + 54.0f * u, 4.0f * u, 14.0f * u, steel)
-            // house: red skirt band, white body, cab + glass
-            hud.Solid(ox + 16.0f * u, oy + 54.0f * u, 44.0f * u, 6.0f * u, redSkirt)
-            hud.Solid(ox + 18.0f * u, oy + 38.0f * u, 40.0f * u, 16.0f * u, body)
-            hud.Solid(ox + 20.0f * u, oy + 22.0f * u, 18.0f * u, 20.0f * u, body)
-            hud.Solid(ox + 31.0f * u, oy + 25.0f * u, 6.0f * u, 13.0f * u, glass)
-            // gooseneck boom: white steps up to the knee...
-            hud.Solid(ox + 58.0f * u, oy + 44.0f * u, 11.0f * u, 5.0f * u, body)
-            hud.Solid(ox + 66.0f * u, oy + 38.0f * u, 11.0f * u, 5.0f * u, body)
-            hud.Solid(ox + 74.0f * u, oy + 32.0f * u, 12.0f * u, 5.0f * u, body)
-            // ...then the stick steps down to the bucket
-            hud.Solid(ox + 86.0f * u, oy + 34.0f * u, 5.0f * u, 10.0f * u, body)
-            hud.Solid(ox + 89.0f * u, oy + 43.0f * u, 5.0f * u, 10.0f * u, body)
-            // bucket: steel with a tooth
-            hud.Solid(ox + 88.0f * u, oy + 53.0f * u, 11.0f * u, 8.0f * u, steel)
-            hud.Solid(ox + 95.0f * u, oy + 61.0f * u, 6.0f * u, 3.0f * u, wheel)
-            // keys on the parts they drive
-            let boomUpKey, boomDownKey, stickOutKey, stickInKey =
-                if settings.ControlPattern = ControlPattern.Sae then
-                    "W", "S", "I", "K"
+            let topGlyph, _, _, _ = faceButtonNames ()
+
+            let items =
+                if pad.IsConnected then
+                    [| topGlyph, "Machines"; "L3", "Camera"; "H", "Controls" |]
                 else
-                    "I", "K", "W", "S"
+                    [| "M", "Machines"; "P", "ISO/SAE"; "H", "Controls" |]
 
-            hud.Text(ox + 6.0f * u, oy + 28.0f * u, u * 0.9f, key, "A")
-            hud.Text(ox + 44.0f * u, oy + 28.0f * u, u * 0.9f, key, "D")
-            hud.Text(ox + 66.0f * u, oy + 22.0f * u, u * 0.9f, key, boomUpKey)
-            hud.Text(ox + 60.0f * u, oy + 52.0f * u, u * 0.9f, key, boomDownKey)
-            hud.Text(ox + 100.0f * u, oy + 30.0f * u, u * 0.9f, key, stickOutKey)
-            hud.Text(ox + 100.0f * u, oy + 42.0f * u, u * 0.9f, key, stickInKey)
-            hud.Text(ox + 78.0f * u, oy + 64.0f * u, u * 0.9f, key, "J")
-            hud.Text(ox + 104.0f * u, oy + 64.0f * u, u * 0.9f, key, "L")
-            hud.Text(ox + 14.0f * u, oy + 76.0f * u, u * 0.75f, key, "QE")
-            hud.Text(ox + 42.0f * u, oy + 76.0f * u, u * 0.75f, key, "ZC")
+            let gap = 12.0f * s
+            let keySize = 11.0f * s
+            let labelSize = 11.5f * s
+            let mutable totalW = 14.0f * s
 
-            hud.Text(
-                float32 size.X - 43.0f * u,
-                10.0f * u,
-                u * 0.65f,
-                Vector4(0.95f, 0.95f, 0.92f, 0.65f),
-                "H HELP"
-            )
+            for (k, lbl) in items do
+                let kw = max (keySize * 1.45f) (hud.MeasureText(keySize, k) + keySize * 0.96f)
+                let lw = hud.MeasureText(labelSize, lbl)
+                totalW <- totalW + kw + 5.0f * s + lw + gap
 
+            let stripH = 30.0f * s
+            let sx = float32 size.X - totalW - 16.0f * s
+            let sy = float32 size.Y - stripH - 16.0f * s
+            hud.Panel(sx, sy, totalW, stripH, 8.0f * s, panelBg, border)
+            let mutable penX = sx + 10.0f * s
+
+            for (k, lbl) in items do
+                let kw = hud.Keycap(penX, sy + 6.5f * s, keySize, k)
+                penX <- penX + kw + 5.0f * s
+                hud.Text(penX, sy + 9.0f * s, labelSize, textMuted, lbl)
+                penX <- penX + hud.MeasureText(labelSize, lbl) + gap
+
+        // Controls modal (H / Back).
         if helpOpen then
-            let u = uiScale
-            let panelWidth = 280.0f * u
-            let panelHeight = 204.0f * u
-            let padBoxHeight = 72.0f * u
-            let padGap = 6.0f * u
-            let totalHeight = if pad.IsConnected then panelHeight + padGap + padBoxHeight else panelHeight
-            let cx = (float32 size.X - panelWidth) * 0.5f
-            let cy = (float32 size.Y - totalHeight) * 0.5f
-            let muted = Vector4(0.78f, 0.80f, 0.80f, 0.82f)
+            let panelW = 460.0f * s
+            let padExtraH = if pad.IsConnected then 138.0f * s else 0.0f
+            let panelH = 342.0f * s + padExtraH
+            let cx = (float32 size.X - panelW) * 0.5f
+            let cy = (float32 size.Y - panelH) * 0.5f
             let isSae = settings.ControlPattern = ControlPattern.Sae
             let pattern = if isSae then "SAE" else "ISO"
-            hud.Solid(cx, cy, panelWidth, panelHeight, Vector4(0.025f, 0.03f, 0.035f, 0.90f))
-            hud.Solid(cx, cy, 4.0f * u, panelHeight, orange)
-            hud.Text(cx + 14.0f * u, cy + 12.0f * u, u * 1.15f, white, "OPERATE THE MACHINE")
-            hud.Text(cx + 14.0f * u, cy + 32.0f * u, u * 0.65f, muted, $"{pattern} TWO STICK CONTROLS")
+            let topGlyph, _, cancelGlyph, _ = faceButtonNames ()
 
-            let helpLine row keys label =
-                let y = cy + (51.0f + float32 row * 14.0f) * u
-                hud.Text(cx + 14.0f * u, y, u * 0.78f, orange, keys)
-                hud.Text(cx + 76.0f * u, y, u * 0.78f, white, label)
+            hud.Panel(cx, cy, panelW, panelH, 12.0f * s, panelBgSolid, border)
+            hud.Text(cx + 22.0f * s, cy + 18.0f * s, 18.0f * s, textPrimary, "Controls")
+            hud.Text(cx + 22.0f * s, cy + 40.0f * s, 12.0f * s, textMuted, $"{pattern} two-stick pattern  |  press P to switch")
+            hud.TextRight(cx + panelW - 22.0f * s, cy + 20.0f * s, 12.0f * s, textMuted, (if pad.IsConnected then $"H / {cancelGlyph} to close" else "H / Esc to close"))
+            hud.Divider(cx + 22.0f * s, cy + 62.0f * s, panelW - 44.0f * s, divider)
 
-            helpLine 0 "A / D" "SWING LEFT / RIGHT"
-            helpLine 1 "W / S" (if isSae then "BOOM UP / DOWN" else "STICK OUT / IN")
-            helpLine 2 "I / K" (if isSae then "STICK OUT / IN" else "BOOM UP / DOWN")
-            helpLine 3 "J / L" "BUCKET CURL / DUMP"
-            helpLine 4 "Q / E" "LEFT TRACK FWD / REV"
-            helpLine 5 "Z / C" "RIGHT TRACK FWD / REV"
-            helpLine 6 "RMB" "ORBIT CAMERA"
-            helpLine 7 "WHEEL" "CAMERA DISTANCE"
-            hud.Text(cx + 14.0f * u, cy + 177.0f * u, u * 0.62f, muted, "F1 FREE CAMERA   M MACHINES   P ISO / SAE")
-            hud.Text(cx + 14.0f * u, cy + 189.0f * u, u * 0.62f, muted, "F5 SAVE   F9 LOAD")
-            hud.Text(cx + 217.0f * u, cy + 12.0f * u, u * 0.72f, orange, "H CLOSE")
+            let row (index: int) (keys: string) (label: string) =
+                let ry = cy + (74.0f + float32 index * 27.0f) * s
+                hud.Keycap(cx + 22.0f * s, ry, 11.5f * s, keys) |> ignore
+                hud.Text(cx + 128.0f * s, ry + 2.5f * s, 13.0f * s, textPrimary, label)
+
+            row 0 "A / D" "Swing house left / right"
+            row 1 "W / S" (if isSae then "Boom up / down" else "Stick out / in")
+            row 2 "I / K" (if isSae then "Stick out / in" else "Boom up / down")
+            row 3 "J / L" "Bucket curl / dump"
+            row 4 "Q / E" "Left track forward / reverse"
+            row 5 "Z / C" "Right track forward / reverse"
+            row 6 "RMB / Wheel" "Orbit camera & zoom"
+            row 7 "M" "Machine selector"
+
+            let footerY = cy + 298.0f * s
+            hud.Divider(cx + 22.0f * s, footerY, panelW - 44.0f * s, divider)
+            hud.Text(cx + 22.0f * s, footerY + 12.0f * s, 11.5f * s, textMuted, "F1 Free camera   |   F5 Save   |   F9 Load   |   F2 Raw pad")
 
             if pad.IsConnected then
-                let topGlyph, _, cancelGlyph = faceButtonNames ()
-                let py = cy + panelHeight + padGap
+                let py = cy + 334.0f * s
+                hud.Divider(cx + 22.0f * s, py, panelW - 44.0f * s, divider)
+                hud.Text(cx + 22.0f * s, py + 12.0f * s, 12.0f * s, accent, "GAMEPAD")
 
-                hud.Solid(cx, py, panelWidth, padBoxHeight, Vector4(0.025f, 0.03f, 0.035f, 0.90f))
-                hud.Solid(cx, py, 4.0f * u, padBoxHeight, orange)
-                hud.Text(cx + 14.0f * u, py + 8.0f * u, u * 0.85f, orange, "GAMEPAD")
+                let padRow (index: int) (keys: string) (label: string) =
+                    let ry = py + (34.0f + float32 index * 26.0f) * s
+                    hud.Keycap(cx + 22.0f * s, ry, 11.0f * s, keys) |> ignore
+                    hud.Text(cx + 128.0f * s, ry + 2.0f * s, 12.5f * s, textPrimary, label)
 
-                let line row (keys: string) (label: string) =
-                    let y = py + (20.0f + float32 row * 12.0f) * u
-                    hud.Text(cx + 14.0f * u, y, u * 0.7f, orange, keys)
-                    hud.Text(cx + 76.0f * u, y, u * 0.7f, white, label)
+                padRow 0 "L / R Stick" (if isSae then "Swing + Boom  /  Bucket + Arm" else "Swing + Arm  /  Bucket + Boom")
+                padRow 1 "LT RT / LB RB" "Tracks forward (analog) / reverse"
+                padRow 2 "L3 / R3" "Camera orbit (+ D-pad zoom) / reset"
+                padRow 3 topGlyph "Machine selector"
 
-                line 0 "L STICK" (if isSae then "SWING / BOOM" else "SWING / ARM")
-                line 1 "R STICK" (if isSae then "BUCKET / ARM" else "BUCKET / BOOM")
-                line 2 "LT RT" "DRIVE   LB RB REVERSE"
-                line 3 topGlyph $"MACHINES   L3 CAM+DPAD ZOOM   {cancelGlyph} CLOSE"
-
+        // Machine selector modal (M / Y / Triangle).
         if menuOpen then
-            let cx = float32 size.X * 0.5f - 90.0f * uiScale
-            let cy = float32 size.Y * 0.5f - 50.0f * uiScale
-            hud.Solid(cx, cy, 180.0f * uiScale, 92.0f * uiScale, Vector4(0.04f, 0.04f, 0.05f, 0.82f))
-            hud.Text(cx + 12.0f * uiScale, cy + 10.0f * uiScale, uiScale, white, "MACHINE")
+            let panelW = 370.0f * s
+            let panelH = 268.0f * s
+            let cx = (float32 size.X - panelW) * 0.5f
+            let cy = (float32 size.Y - panelH) * 0.5f
+            hud.Panel(cx, cy, panelW, panelH, 12.0f * s, panelBgSolid, border)
+            hud.Text(cx + 20.0f * s, cy + 16.0f * s, 17.0f * s, textPrimary, "Select Machine")
+            hud.Divider(cx + 20.0f * s, cy + 44.0f * s, panelW - 40.0f * s, divider)
 
-            let current =
+            let currentName =
                 match world.Machine with
                 | Some m -> m.Rig.Spec.Name
                 | None -> ""
 
-            let entry (index: int) (label: string) (name: string) =
-                let selected = index = menuSelection && pad.IsConnected
+            let rigs =
+                [| "1", "Takeuchi TB216", "1.8 t mini  |  16.2 kN breakout", "TB216"
+                   "2", "Kubota U17", "1.7 t mini  |  15.2 kN breakout", "U17"
+                   "3", "Cat 320", "22 t heavy  |  150 kN breakout", "Cat 320"
+                   "4", "Bagger 293", "Bucket-wheel excavator  |  J/L spins wheel", "Bagger 293" |]
 
-                let color =
-                    if name = current || selected then
-                        orange
-                    else
-                        Vector4(0.85f, 0.85f, 0.85f, 0.85f)
+            for idx in 0 .. rigs.Length - 1 do
+                let keyLbl, title, desc, specName = rigs.[idx]
+                let ry = cy + (54.0f + float32 idx * 44.0f) * s
+                let isActive = specName = currentName
+                let isSelected = idx = menuSelection && pad.IsConnected
 
-                let text = if selected then "> " + label else label
+                if isSelected || isActive then
+                    hud.Panel(cx + 14.0f * s, ry, panelW - 28.0f * s, 38.0f * s, 7.0f * s, selectBg, (if isSelected then selectBorder else Vector4.Zero))
 
-                hud.Text(cx + 12.0f * uiScale, cy + (26.0f + float32 index * 16.0f) * uiScale, uiScale * 0.9f, color, text)
+                hud.Keycap(cx + 22.0f * s, ry + 8.0f * s, 11.0f * s, keyLbl) |> ignore
+                hud.Text(cx + 54.0f * s, ry + 4.0f * s, 13.5f * s, textPrimary, title)
+                hud.Text(cx + 54.0f * s, ry + 21.0f * s, 11.0f * s, textMuted, desc)
 
-            entry 0 "1  TAKEUCHI TB216" "TB216"
-            entry 1 "2  KUBOTA U17" "U17"
-            entry 2 "3  CAT 320" "Cat 320"
-            let close =
-                if pad.IsConnected then
-                    let _, confirmGlyph, cancelGlyph = faceButtonNames ()
-                    $"M/{cancelGlyph} CLOSE  DPAD+{confirmGlyph} PICK"
-                else
-                    "M CLOSE"
+                if isActive then
+                    hud.TextRight(cx + panelW - 22.0f * s, ry + 11.0f * s, 11.0f * s, accent, "Active")
 
-            hud.Text(cx + 12.0f * uiScale, cy + 78.0f * uiScale, uiScale * 0.65f, Vector4(0.7f, 0.7f, 0.7f, 0.7f), close)
+            let _, confirmGlyph, cancelGlyph, _ = faceButtonNames ()
+            let footer = if pad.IsConnected then $"D-pad + {confirmGlyph} select   |   {cancelGlyph} close" else "1-4 select   |   M / Esc close"
+            hud.Text(cx + 20.0f * s, cy + panelH - 24.0f * s, 11.0f * s, textMuted, footer)
 
         // F2: raw pad state. Deliberately unformatted numbers so a stick that
         // reads +0.7 when pushed up is obvious at a glance.
         if padDebug then
-            let u = uiScale
-            let x = 10.0f * u
-            let mutable y = 150.0f * u
+            let x = 16.0f * s
+            let mutable y = 216.0f * s
+            let boxH = if pad.IsConnected then 206.0f * s else 64.0f * s
+            hud.Panel(x, y, 250.0f * s, boxH, 8.0f * s, panelBgSolid, border)
+            y <- y + 10.0f * s
 
             let line (text: string) (color: Vector4) =
-                hud.Text(x, y, u * 0.7f, color, text)
-                y <- y + 10.0f * u
+                hud.Text(x + 12.0f * s, y, 11.5f * s, color, text)
+                y <- y + 16.0f * s
 
-            let white = Vector4(0.95f, 0.95f, 0.93f, 1.0f)
-            let dim = Vector4(0.75f, 0.75f, 0.72f, 0.9f)
-            let hot = Vector4(1.0f, 0.62f, 0.2f, 1.0f)
-
-            hud.Solid(x - 6.0f * u, y - 6.0f * u, 190.0f * u, (if pad.IsConnected then 132.0f else 40.0f) * u, Vector4(0.03f, 0.03f, 0.04f, 0.85f))
-
-            line "PAD RAW  F2" hot
+            line "PAD RAW (F2)" accent
 
             if pad.IsConnected then
-                line (pad.Name.Substring(0, min 26 pad.Name.Length)) dim
+                line (pad.Name.Substring(0, min 28 pad.Name.Length)) textMuted
 
                 line
                     $"LX %.2f{pad.State.LeftX}  LY %.2f{pad.State.LeftY}"
-                    (if pad.State.LeftX <> 0.0f || pad.State.LeftY <> 0.0f then white else dim)
+                    (if pad.State.LeftX <> 0.0f || pad.State.LeftY <> 0.0f then textPrimary else textMuted)
 
                 line
                     $"RX %.2f{pad.State.RightX}  RY %.2f{pad.State.RightY}"
-                    (if pad.State.RightX <> 0.0f || pad.State.RightY <> 0.0f then white else dim)
+                    (if pad.State.RightX <> 0.0f || pad.State.RightY <> 0.0f then textPrimary else textMuted)
 
-                line $"LT %.2f{pad.State.LeftTrigger}  RT %.2f{pad.State.RightTrigger}" white
-
-                line $"LB {pad.State.LeftBumper}  RB {pad.State.RightBumper}" dim
-                line $"A {pad.State.FaceBottom}  B {pad.State.FaceRight}  X {pad.State.FaceLeft}  Y {pad.State.FaceTop}" dim
-                line $"DPAD {pad.State.DpadUp}{pad.State.DpadDown}{pad.State.DpadLeft}{pad.State.DpadRight}  L3 {pad.State.LeftStickClick}  R3 {pad.State.RightStickClick}" dim
-                line $"START {pad.State.Start}  BACK {pad.State.Back}" dim
+                line $"LT %.2f{pad.State.LeftTrigger}  RT %.2f{pad.State.RightTrigger}" textPrimary
+                line $"LB {pad.State.LeftBumper}  RB {pad.State.RightBumper}" textMuted
+                line $"A {pad.State.FaceBottom}  B {pad.State.FaceRight}  X {pad.State.FaceLeft}  Y {pad.State.FaceTop}" textMuted
+                line $"DPAD {pad.State.DpadUp}{pad.State.DpadDown}{pad.State.DpadLeft}{pad.State.DpadRight}  L3 {pad.State.LeftStickClick}  R3 {pad.State.RightStickClick}" textMuted
+                line $"START {pad.State.Start}  BACK {pad.State.Back}" textMuted
 
                 let pattern = if settings.ControlPattern = ControlPattern.Iso then "ISO" else "SAE"
                 let cam = if pad.CameraMode then "CAMERA MODE" else "MACHINE MODE"
-                line $"{pattern}  {cam}" hot
-            elif input.Joysticks.Count > 0 then
-                // GLFW only reports a pad as a gamepad when it has a mapping in
-                // the bundled database. A raw joystick here means the pad is
-                // seen but unmapped, which is a different problem from "not
-                // plugged in" and needs a different fix.
-                line "JOYSTICK PRESENT, UNMAPPED" hot
-                line (input.Joysticks.[0].Name.Substring(0, min 26 input.Joysticks.[0].Name.Length)) dim
+                line $"{pattern}  |  {cam}" accent
             else
-                line "NO GAMEPAD DETECTED" dim
+                let mutable unmappedJoy: IJoystick = null
+                let mutable ji = 0
+
+                while isNull unmappedJoy && ji < input.Joysticks.Count do
+                    if input.Joysticks.[ji].IsConnected then
+                        unmappedJoy <- input.Joysticks.[ji]
+                    ji <- ji + 1
+
+                if not (isNull unmappedJoy) then
+                    line "Joystick present, unmapped" accent
+                    line (unmappedJoy.Name.Substring(0, min 28 unmappedJoy.Name.Length)) textMuted
+                else
+                    line "No gamepad detected" textMuted
 
         hud.End()
 

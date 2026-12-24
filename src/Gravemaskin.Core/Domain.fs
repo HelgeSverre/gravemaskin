@@ -93,6 +93,18 @@ module Domain =
               RightTrack = 0.0f
               Buttons = InputButtons.None }
 
+    /// Physical/destructible world prop categories.
+    type PropKind =
+        | Cone = 0
+        | Stake = 1
+        | CabinWall = 2
+        | CabinRoof = 3
+        | CabinFloor = 4
+        | Barrel = 5
+        | Crate = 6
+        | Masonry = 7
+        | Glass = 8
+
     /// Presentation-facing facts. Renderer/audio consume these; they never
     /// read sim internals. Structs so the per-tick event buffer stays pooled.
     [<Struct>]
@@ -151,7 +163,10 @@ module Domain =
           /// mass it holds follows from the material's loose density.
           BucketVolumeM3: float
           /// Peak pour rate (kg/tick) with the mouth facing straight down.
-          DumpRatePerTick: float }
+          DumpRatePerTick: float
+          /// True for bucket-wheel excavators (Bagger 293): the bucket joint
+          /// spins continuously 360° without stroke limits and cuts along its rim.
+          IsBucketWheel: bool }
 
     /// POD snapshot handed to the shell each tick; the render thread
     /// interpolates between two of these (never between mutable worlds).
@@ -186,7 +201,27 @@ type RenderSnapshot(capacity: int) =
     member val RockCount = 0 with get, set
     member val RockPositions = Array.zeroCreate<Vector3> 128
     member val RockRadii = Array.zeroCreate<float32> 128
-    /// Trees: base position (Y follows the ground) and height.
+    /// Trees: base position (Y follows the ground when anchored, or trunk center when uprooted),
+    /// orientation (identity when standing, physical tilt when uprooted), and height.
     member val TreeCount = 0 with get, set
     member val TreePositions = Array.zeroCreate<Vector3> 96
+    member val TreeOrientations = Array.create 96 Quaternion.Identity
     member val TreeHeights = Array.zeroCreate<float32> 96
+    /// Destructible/physics props (cones, barrels).
+    member val PropCount = 0 with get, set
+    member val PropPositions = Array.zeroCreate<Vector3> 64
+    member val PropOrientations = Array.create 64 Quaternion.Identity
+    member val PropSizes = Array.zeroCreate<Vector3> 64
+    member val PropColors = Array.zeroCreate<Vector3> 64
+    member val PropKinds = Array.zeroCreate<byte> 64
+    member val PropAnchored = Array.zeroCreate<bool> 64
+    /// Teardown-style fine-voxel bodies (poses for interpolation; geometry lives on World.VoxelBodies).
+    member val VoxelBodyCount = 0 with get, set
+    member val VoxelBodyIds = Array.zeroCreate<int> 128
+    member val VoxelBodyPositions = Array.zeroCreate<Vector3> 128
+    member val VoxelBodyOrientations = Array.create 128 Quaternion.Identity
+    /// Flying voxel debris chips carved off structures.
+    member val ChipCount = 0 with get, set
+    member val ChipPositions = Array.zeroCreate<Vector3> 512
+    member val ChipColors = Array.zeroCreate<Vector3> 512
+    member val ChipSizes = Array.zeroCreate<float32> 512

@@ -221,6 +221,18 @@ module Bepu =
 
         simulation.Bodies.Add(&desc)
 
+    let addKinematicCylinder (simulation: Simulation) (position: Vector3) (radius: float32) (length: float32) =
+        let shape = Cylinder(radius, length)
+
+        let desc =
+            BodyDescription.CreateKinematic(
+                RigidPose(position),
+                CollidableDescription(simulation.Shapes.Add(&shape)),
+                BodyActivityDescription(0.01f)
+            )
+
+        simulation.Bodies.Add(&desc)
+
     let addHinge
         (simulation: Simulation)
         (a: BodyHandle)

@@ -299,12 +299,15 @@ module MachineMesh =
         m.Cylinder(v3 -0.38f 0.5f 0.3f, 1, 0.03f, 0.085f, darkSteel)
 
         // Cab, left side: a sill, four posts, glazing all round, a roof.
-        let cabX = 0.2f
-        let cabZ = -0.2f
-        let halfX = 0.38f
-        let halfZ = 0.29f
+        // Heavy excavators (Cat 320, 2.4× scale) have a human-sized cab (~3.0 m
+        // roof height), NOT a 2.4× blown-up mini-excavator cab!
+        let isHeavy = livery.DozerBlade = false && livery.Body.X > 0.85f && livery.Body.Y > 0.65f && livery.Body.Z < 0.25f
+        let cabX = if isHeavy then 0.24f else 0.2f
+        let cabZ = if isHeavy then -0.24f else -0.2f
+        let halfX = if isHeavy then 0.30f else 0.38f
+        let halfZ = if isHeavy then 0.21f else 0.29f
         let floor = -0.11f
-        let top = 1.0f
+        let top = if isHeavy then 0.46f else 1.0f
         m.Box(v3 cabX (floor + 0.09f) cabZ, v3 (halfX * 2.0f) 0.2f (halfZ * 2.0f), body, 0.02f)
 
         for sx in [| -1.0f; 1.0f |] do
@@ -323,12 +326,13 @@ module MachineMesh =
         m.Box(v3 cabX glassMid (cabZ - halfZ + 0.02f), v3 (halfX * 2.0f - 0.1f) glassTall 0.015f, glass, 0.0f)
         m.Box(v3 cabX glassMid (cabZ + halfZ - 0.02f), v3 (halfX * 2.0f - 0.1f) glassTall 0.015f, glass, 0.0f)
         // Waist rail round the glazing.
-        m.Box(v3 cabX (floor + 0.52f) (cabZ - halfZ + 0.012f), v3 (halfX * 2.0f - 0.08f) 0.03f 0.02f, body, 0.0f)
-        m.Box(v3 cabX (floor + 0.52f) (cabZ + halfZ - 0.012f), v3 (halfX * 2.0f - 0.08f) 0.03f 0.02f, body, 0.0f)
+        let waistY = floor + (top - floor) * 0.46f
+        m.Box(v3 cabX waistY (cabZ - halfZ + 0.012f), v3 (halfX * 2.0f - 0.08f) 0.03f 0.02f, body, 0.0f)
+        m.Box(v3 cabX waistY (cabZ + halfZ - 0.012f), v3 (halfX * 2.0f - 0.08f) 0.03f 0.02f, body, 0.0f)
         // Rear panel below the back window, door rail and handle.
-        m.Box(v3 (cabX - halfX + 0.02f) (floor + 0.3f) cabZ, v3 0.03f 0.42f (halfZ * 2.0f - 0.1f), body, 0.0f)
+        m.Box(v3 (cabX - halfX + 0.02f) (floor + (top - floor) * 0.27f) cabZ, v3 0.03f ((top - floor) * 0.38f) (halfZ * 2.0f - 0.1f), body, 0.0f)
         m.Box(v3 (cabX - 0.05f) glassMid (cabZ - halfZ + 0.012f), v3 0.035f glassTall 0.02f, body, 0.0f)
-        m.Box(v3 (cabX + 0.02f) (floor + 0.55f) (cabZ - halfZ - 0.005f), v3 0.03f 0.12f 0.02f, frame, 0.0f)
+        m.Box(v3 (cabX + 0.02f) (waistY + 0.03f) (cabZ - halfZ - 0.005f), v3 0.03f 0.10f 0.02f, frame, 0.0f)
         // Roof with an overhang, beacon, two work lights.
         m.Box(v3 (cabX + 0.02f) (top + 0.03f) cabZ, v3 (halfX * 2.0f + 0.1f) 0.07f (halfZ * 2.0f + 0.06f), body, 0.025f)
         m.Cylinder(v3 (cabX - 0.2f) (top + 0.1f) (cabZ + 0.1f), 1, 0.08f, 0.07f, v3 0.95f 0.5f 0.05f)
@@ -429,8 +433,194 @@ module MachineMesh =
         m.Cylinder(v3 -0.08f 0.12f 0.0f, 2, 0.26f, 0.05f, steel)
         m
 
+    /// RWE Garzweiler/Hambach Bagger 293 / 288 bucket-wheel excavator matched
+    /// to reference footage: weathered pale industrial white / light silver-grey
+    /// open steel trusses, iconic V-shaped twin-tower mast (vertical rear tower
+    /// with top service crane + forward-leaning front tower), multi-strand
+    /// suspension cable fans, wide circular slew pedestal over 6 crawlers,
+    /// counterweight truss with rear crane, and 18-bucket steel wheel.
+    let private buildBagger293 () =
+        let paleWhite = v3 0.77f 0.80f 0.82f
+        let lightSteel = v3 0.62f 0.66f 0.69f
+        let midSteel = v3 0.44f 0.48f 0.51f
+        let grimeDark = v3 0.24f 0.25f 0.26f
+        let cableDark = v3 0.14f 0.15f 0.16f
+        let beltBlack = v3 0.09f 0.09f 0.10f
+
+        // 0. Chassis: massive 6-crawler undercarriage + wide circular slew pedestal.
+        let ch = MeshBuilder()
+
+        for side in [| -0.78f; 0.0f; 0.78f |] do
+            for fore in [| -0.48f; 0.48f |] do
+                ch.Box(v3 fore 0.05f side, v3 0.86f 0.05f 0.32f, rubber, 0.008f)
+                ch.Box(v3 fore -0.23f side, v3 0.86f 0.05f 0.32f, rubber, 0.008f)
+                ch.Cylinder(v3 (fore - 0.40f) -0.09f side, 2, 0.32f, 0.32f, rubber)
+                ch.Cylinder(v3 (fore + 0.40f) -0.09f side, 2, 0.32f, 0.32f, rubber)
+                ch.Box(v3 fore -0.08f side, v3 0.68f 0.16f 0.25f, lightSteel, 0.012f)
+
+            ch.Box(v3 0.0f 0.09f side, v3 1.22f 0.10f 0.26f, midSteel, 0.01f)
+
+        // Heavy lower portal + wide circular turntable pedestal (signature base).
+        ch.Box(v3 0.0f 0.17f 0.0f, v3 1.50f 0.14f 1.76f, midSteel, 0.02f)
+        ch.Cylinder(v3 0.0f 0.32f 0.0f, 1, 0.26f, 1.42f, grimeDark)
+        ch.Cylinder(v3 0.0f 0.46f 0.0f, 1, 0.08f, 1.28f, lightSteel)
+
+        // 1. House: turntable deck, machinery houses, iconic V-shaped twin-tower
+        //    mast (vertical rear tower + forward-leaning front tower + top crane),
+        //    multi-strand cable fans, and open-truss counterweight boom.
+        let ho = MeshBuilder()
+        ho.Cylinder(v3 0.0f -0.24f 0.0f, 1, 0.22f, 1.32f, midSteel)
+        ho.Box(v3 -0.05f -0.04f 0.0f, v3 1.48f 0.24f 1.18f, lightSteel, 0.02f)
+        // Pale white machinery & switchgear housing on the turntable deck.
+        ho.Box(v3 -0.18f 0.18f 0.0f, v3 1.05f 0.30f 0.94f, paleWhite, 0.015f)
+
+        for i in 0..4 do
+            let x = -0.52f + float32 i * 0.16f
+            ho.Box(v3 x 0.20f 0.48f, v3 0.09f 0.14f 0.02f, grimeDark, 0.0f)
+            ho.Box(v3 x 0.20f -0.48f, v3 0.09f 0.14f 0.02f, grimeDark, 0.0f)
+
+        // ---- Iconic Twin-Tower V-Mast (matches Bagger 288/293 silhouette!) ----
+        for z in [| -0.34f; 0.34f |] do
+            // Vertical rear lattice tower (x ≈ -0.26, y = 0.25 .. 1.95).
+            ho.Box(v3 -0.34f 1.10f z, v3 0.07f 1.70f 0.07f, paleWhite, 0.006f)
+            ho.Box(v3 -0.12f 1.10f z, v3 0.07f 1.70f 0.07f, paleWhite, 0.006f)
+
+            for k in 0..5 do
+                let y0 = 0.35f + float32 k * 0.26f
+                ho.Box(v3 -0.23f y0 z, v3 0.24f 0.04f 0.05f, lightSteel, 0.0f)
+                ho.Prism([| v2 -0.33f y0; v2 -0.29f y0; v2 -0.13f (y0 + 0.24f); v2 -0.17f (y0 + 0.24f) |], z - 0.02f, z + 0.02f, lightSteel)
+
+            // Forward-leaning front lattice tower (base x = 0.18 → peak x = 0.82, y = 1.86).
+            ho.Prism([| v2 0.10f 0.24f; v2 0.18f 0.24f; v2 0.80f 1.84f; v2 0.72f 1.84f |], z - 0.035f, z + 0.035f, paleWhite)
+            ho.Prism([| v2 0.28f 0.24f; v2 0.36f 0.24f; v2 0.96f 1.84f; v2 0.88f 1.84f |], z - 0.035f, z + 0.035f, paleWhite)
+
+            for k in 0..5 do
+                let t = float32 k / 6.0f
+                let bx0 = 0.18f + t * 0.62f
+                let by0 = 0.36f + t * 1.42f
+                ho.Box(v3 (bx0 + 0.08f) by0 z, v3 0.20f 0.04f 0.05f, lightSteel, 0.0f)
+
+            // Horizontal tension tie connecting rear tower peak to front tower peak.
+            ho.Box(v3 0.32f 1.86f z, v3 1.12f 0.08f 0.07f, paleWhite, 0.008f)
+
+            // Multi-strand suspension cable fan: rear tower → counterweight boom (3 cables).
+            for c in 0..2 do
+                let cx = -1.65f - float32 c * 0.32f
+                let cy = 0.56f + float32 c * 0.02f
+                ho.Prism([| v2 -0.32f (1.88f - float32 c * 0.05f); v2 -0.28f (1.88f - float32 c * 0.05f); v2 (cx + 0.04f) cy; v2 cx cy |], z - 0.014f, z + 0.014f, cableDark)
+
+            // Multi-strand suspension cable fan: front tower → bucket-wheel boom (3 cables).
+            for c in 0..2 do
+                let fx = 1.35f + float32 c * 0.24f
+                let fy = 0.58f + float32 c * 0.06f
+                ho.Prism([| v2 0.88f (1.82f - float32 c * 0.05f); v2 0.92f (1.82f - float32 c * 0.05f); v2 (fx + 0.04f) fy; v2 fx fy |], z - 0.014f, z + 0.014f, cableDark)
+
+        // Cross-bracing between left & right towers + top horizontal service crane!
+        for y in [| 0.80f; 1.35f; 1.86f |] do
+            ho.Box(v3 -0.23f y 0.0f, v3 0.24f 0.07f 0.72f, lightSteel, 0.006f)
+
+        ho.Box(v3 0.84f 1.84f 0.0f, v3 0.26f 0.14f 0.82f, paleWhite, 0.01f)
+        ho.Cylinder(v3 0.88f 1.84f 0.0f, 2, 0.76f, 0.18f, grimeDark)
+        // Top service crane jib perched on the rear tower peak (visible in frame_01!).
+        ho.Box(v3 -0.22f 2.02f 0.0f, v3 0.22f 0.18f 0.24f, paleWhite, 0.01f)
+        ho.Box(v3 -0.02f 2.08f 0.0f, v3 0.78f 0.055f 0.06f, lightSteel, 0.005f)
+
+        // Rear counterweight open-lattice boom + rear gantry crane + concrete ballast.
+        for z in [| -0.30f; 0.30f |] do
+            ho.Box(v3 -1.35f 0.18f z, v3 1.98f 0.075f 0.07f, paleWhite, 0.008f)
+            ho.Box(v3 -1.35f 0.54f z, v3 1.92f 0.075f 0.07f, paleWhite, 0.008f)
+
+            for k in 0..5 do
+                let x0 = -0.52f - float32 k * 0.34f
+                ho.Box(v3 x0 0.36f z, v3 0.045f 0.36f 0.045f, lightSteel, 0.0f)
+                ho.Prism([| v2 x0 0.20f; v2 (x0 - 0.04f) 0.20f; v2 (x0 - 0.32f) 0.52f; v2 (x0 - 0.28f) 0.52f |], z - 0.018f, z + 0.018f, lightSteel)
+
+        ho.Box(v3 -2.26f 0.36f 0.0f, v3 0.54f 0.50f 0.82f, paleWhite, 0.015f)
+        ho.Box(v3 -2.26f 0.12f 0.0f, v3 0.58f 0.14f 0.86f, midSteel, 0.01f)
+        // Small rear maintenance crane jib above counterweight (matches frame_01!).
+        ho.Box(v3 -1.82f 0.66f 0.0f, v3 0.16f 0.18f 0.18f, lightSteel, 0.008f)
+        ho.Box(v3 -1.62f 0.76f 0.0f, v3 0.56f 0.045f 0.05f, paleWhite, 0.004f)
+
+        // Cantilevered glazed operator cabin at the boom root.
+        ho.Box(v3 0.52f 0.30f -0.50f, v3 0.42f 0.34f 0.30f, paleWhite, 0.012f)
+        ho.Box(v3 0.73f 0.32f -0.50f, v3 0.02f 0.20f 0.22f, glass, 0.0f)
+
+        // 2. Boom: pale white/grey open steel box-truss + conveyor belt + catwalk.
+        let bo = MeshBuilder()
+
+        for z in [| -0.24f; 0.24f |] do
+            bo.Box(v3 0.0f -0.12f z, v3 1.98f 0.075f 0.065f, paleWhite, 0.006f)
+            bo.Box(v3 0.0f 0.30f z, v3 1.94f 0.075f 0.065f, paleWhite, 0.006f)
+
+            for k in 0..6 do
+                let x0 = -0.90f + float32 k * 0.29f
+                bo.Box(v3 x0 0.09f z, v3 0.042f 0.40f 0.042f, lightSteel, 0.0f)
+
+                if k < 6 then
+                    bo.Prism([| v2 x0 -0.10f; v2 (x0 + 0.04f) -0.10f; v2 (x0 + 0.28f) 0.28f; v2 (x0 + 0.24f) 0.28f |], z - 0.018f, z + 0.018f, paleWhite)
+                    bo.Prism([| v2 (x0 + 0.28f) -0.10f; v2 (x0 + 0.24f) -0.10f; v2 x0 0.28f; v2 (x0 + 0.04f) 0.28f |], z - 0.018f, z + 0.018f, lightSteel)
+
+        for k in 0..6 do
+            let x0 = -0.88f + float32 k * 0.29f
+            bo.Box(v3 x0 0.30f 0.0f, v3 0.05f 0.05f 0.50f, lightSteel, 0.0f)
+
+        bo.Box(v3 0.0f -0.06f 0.0f, v3 1.94f 0.06f 0.34f, beltBlack, 0.004f)
+        bo.Box(v3 0.0f -0.02f -0.32f, v3 1.90f 0.028f 0.12f, paleWhite, 0.0f)
+        bo.Box(v3 0.0f 0.12f -0.38f, v3 1.90f 0.02f 0.02f, paleWhite, 0.0f)
+
+        // 3. Stick: heavy wheel-drive gearbox housing + wheel-head service crane jib.
+        let st = MeshBuilder()
+
+        for z in [| -0.22f; 0.22f |] do
+            st.Box(v3 0.0f 0.0f z, v3 1.18f 0.22f 0.085f, paleWhite, 0.01f)
+
+        st.Box(v3 -0.08f 0.04f 0.0f, v3 0.56f 0.34f 0.42f, lightSteel, 0.015f)
+        st.Box(v3 0.24f -0.10f 0.0f, v3 0.34f 0.26f 0.34f, grimeDark, 0.01f)
+        // Small service crane jib over the bucket wheel (matches frame_01!).
+        st.Box(v3 0.12f 0.28f 0.0f, v3 0.14f 0.18f 0.16f, paleWhite, 0.008f)
+        st.Box(v3 0.34f 0.42f 0.0f, v3 0.62f 0.045f 0.05f, paleWhite, 0.004f)
+        st.Cylinder(v3 0.55f 0.0f 0.0f, 2, 0.62f, 0.18f, midSteel)
+
+        // 4. Bucket: iconic 18-bucket weathered steel wheel (pale grey/charcoal).
+        let wh = MeshBuilder()
+        let wheelR = 0.66f
+        let bucketCount = 18
+        wh.Cylinder(v3 0.0f 0.0f 0.0f, 2, 0.34f, 0.32f, lightSteel)
+        wh.Cylinder(v3 0.0f 0.0f 0.0f, 2, 0.38f, 0.16f, grimeDark)
+
+        for i in 0 .. bucketCount - 1 do
+            let a0 = float32 i / float32 bucketCount * MathF.Tau
+            let a1 = float32 (i + 1) / float32 bucketCount * MathF.Tau
+            let am = (a0 + a1) * 0.5f
+            let c0, s0 = MathF.Cos a0, MathF.Sin a0
+            let cm, sm = MathF.Cos am, MathF.Sin am
+
+            wh.Transform <- Matrix4x4.CreateRotationZ a0
+            wh.Box(v3 (wheelR * 0.46f) 0.0f -0.10f, v3 (wheelR * 0.88f) 0.036f 0.032f, paleWhite, 0.004f)
+            wh.Box(v3 (wheelR * 0.46f) 0.0f 0.10f, v3 (wheelR * 0.88f) 0.036f 0.032f, paleWhite, 0.004f)
+            wh.Transform <- Matrix4x4.Identity
+
+            let segLen = 2.0f * wheelR * MathF.Sin(MathF.PI / float32 bucketCount)
+            wh.Transform <- Matrix4x4.CreateRotationZ(am + MathF.PI * 0.5f) * Matrix4x4.CreateTranslation(v3 (cm * wheelR * 0.88f) (sm * wheelR * 0.88f) 0.0f)
+            wh.Box(v3 0.0f 0.0f -0.11f, v3 segLen 0.06f 0.04f, midSteel, 0.005f)
+            wh.Box(v3 0.0f 0.0f 0.11f, v3 segLen 0.06f 0.04f, midSteel, 0.005f)
+
+            wh.Transform <- Matrix4x4.CreateRotationZ a0 * Matrix4x4.CreateTranslation(v3 (c0 * wheelR) (s0 * wheelR) 0.0f)
+            wh.Box(v3 0.03f 0.0f 0.0f, v3 0.19f 0.15f 0.26f, (if i % 2 = 0 then lightSteel else midSteel), 0.01f)
+            wh.Box(v3 0.12f 0.055f 0.0f, v3 0.05f 0.055f 0.28f, grimeDark, 0.004f)
+
+            for tz in [| -0.09f; 0.0f; 0.09f |] do
+                wh.Box(v3 0.155f 0.06f tz, v3 0.045f 0.032f 0.035f, steel, 0.002f)
+
+            wh.Transform <- Matrix4x4.Identity
+
+        [| ch; ho; bo; st; wh |]
+
     /// The five part meshes, in body order: chassis, house, boom, stick,
     /// bucket.
     let build (name: string) (bucketTilt: float32) =
-        let livery = liveryFor name
-        [| chassis livery; house livery; boom livery; stick livery; bucket bucketTilt |]
+        if name.Contains "293" then
+            buildBagger293 ()
+        else
+            let livery = liveryFor name
+            [| chassis livery; house livery; boom livery; stick livery; bucket bucketTilt |]

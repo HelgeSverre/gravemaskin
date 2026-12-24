@@ -76,17 +76,37 @@ module AudioSynth =
 
         { Samples = samples; SampleRate = Rate }
 
-    /// Metallic strike (rock hit, hard contact).
+    /// Heavy structural/rock impact: low-end thud + gritty debris crunch +
+    /// damped low-mid steel resonance (replaces the old high-pitched sine ping).
     let clank () =
         let samples =
-            make 0.25f (fun _ t ->
-                let envelope = MathF.Exp(-t * 22.0f)
+            make 0.36f (fun i t ->
+                // Low-frequency punchy thud dropping 110 Hz → 42 Hz.
+                let thudEnv = MathF.Exp(-t * 14.0f)
+                let freq = 42.0f + 72.0f * MathF.Exp(-t * 28.0f)
+                let thud = MathF.Sin(2.0f * MathF.PI * freq * t) * thudEnv * 0.72f
 
-                (MathF.Sin(2.0f * MathF.PI * 2100.0f * t)
-                 + 0.6f * MathF.Sin(2.0f * MathF.PI * 3170.0f * t)
-                 + 0.4f * MathF.Sin(2.0f * MathF.PI * 830.0f * t))
-                * envelope
-                * 0.4f)
+                // Heavy steel body resonance (low-mid, heavily damped, not a bell).
+                let metalEnv = MathF.Exp(-t * 24.0f)
+                let metal =
+                    (0.5f * MathF.Sin(2.0f * MathF.PI * 195.0f * t)
+                     + 0.3f * MathF.Sin(2.0f * MathF.PI * 310.0f * t))
+                    * metalEnv
+                    * 0.30f
+
+                // Low-passed gravel/masonry crunch noise (moving average of 4 samples).
+                let idx = (i * 2) % Rate
+                let n =
+                    (noiseAt.[idx]
+                     + noiseAt.[(idx + 1) % Rate]
+                     + noiseAt.[(idx + 2) % Rate]
+                     + noiseAt.[(idx + 3) % Rate])
+                    * 0.25f
+
+                let crunchEnv = MathF.Min(t * 90.0f, 1.0f) * MathF.Exp(-t * 10.5f)
+                let crunch = n * crunchEnv * 0.75f
+
+                Math.Clamp(thud + metal + crunch, -1.0f, 1.0f) * 0.85f)
 
         { Samples = samples; SampleRate = Rate }
 

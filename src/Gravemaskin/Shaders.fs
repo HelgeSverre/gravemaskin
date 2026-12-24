@@ -317,6 +317,10 @@ out vec4 fragColor;
         + """
 void main()
 {
-    fragColor = vec4(shade(vColor, vNormal, vWorld, 0.0), 1.0);
+    // Faceted normal from screen-space derivatives so clods and boulders read
+    // as angular dirt/granite instead of smooth grey spheres.
+    vec3 flatNormal = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
+    vec3 n = normalize(mix(normalize(vNormal), flatNormal, 0.78));
+    fragColor = vec4(shade(vColor, n, vWorld, 0.0), 1.0);
 }
 """
